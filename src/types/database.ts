@@ -526,6 +526,19 @@ export type Database = {
           slug: string
         }[]
       }
+      create_business_with_settings: {
+        Args: {
+          p_business_email: string | null
+          p_country: string
+          p_currency: string
+          p_name: string
+          p_timezone: string
+        }
+        Returns: {
+          business_id: string
+          slug: string
+        }[]
+      }
       create_business_invitation: {
         Args: {
           p_business_id: string
