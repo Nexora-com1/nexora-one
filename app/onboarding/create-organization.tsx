@@ -1,6 +1,6 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -53,7 +53,32 @@ export default function CreateOrganizationScreen() {
   const [country, setCountry] = useState("US");
   const [timeZone, setTimeZone] = useState("UTC");
   const [loading, setLoading] = useState(false);
+  const [checkingWorkspace, setCheckingWorkspace] = useState(true);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function resumeExistingWorkspace() {
+      try {
+        const organizations = await getCurrentUserOrganizations();
+        if (organizations.length) {
+          await setActiveOrganizationId(organizations[0].id);
+          if (!cancelled) router.replace("/");
+          return;
+        }
+      } catch {
+        // Keep the setup form available if the check cannot complete.
+      }
+
+      if (!cancelled) setCheckingWorkspace(false);
+    }
+
+    void resumeExistingWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
 
   async function handleSubmit() {
     setError("");
@@ -87,6 +112,19 @@ export default function CreateOrganizationScreen() {
     } finally {
       setLoading(false);
     }
+  }
+
+  if (checkingWorkspace) {
+    return (
+      <View style={[styles.root, styles.checkingRoot]}>
+        <AuthBackdrop />
+        <View style={styles.checkingState}>
+          <NexoraBrand />
+          <ActivityIndicator color="#b5f4ff" />
+          <Text style={styles.checkingText}>Checking your workspace…</Text>
+        </View>
+      </View>
+    );
   }
 
   return (
@@ -212,6 +250,9 @@ export default function CreateOrganizationScreen() {
 
 const styles = StyleSheet.create({
   root: { backgroundColor: "#050713", flex: 1 },
+  checkingRoot: { alignItems: "center", justifyContent: "center" },
+  checkingState: { alignItems: "center", gap: 8, padding: 24 },
+  checkingText: { color: "#aab5cf", fontSize: 13, marginTop: 8 },
   scrollContent: { flexGrow: 1, justifyContent: "center" },
   layout: {
     alignItems: "center",
