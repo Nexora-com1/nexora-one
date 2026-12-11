@@ -155,9 +155,9 @@ async function loadDashboardOverview(workspace: OrganizationSummary): Promise<Da
   };
 }
 
-function Brand() {
+function Brand({ compact = false }: { compact?: boolean }) {
   return (
-    <View style={styles.brand}>
+    <View style={[styles.brand, compact && styles.brandCompact]}>
       <LinearGradient colors={["#75e9ff", "#5478ff", "#956bff"]} style={styles.brandMark}>
         <Text style={styles.brandSpark}>✦</Text>
       </LinearGradient>
@@ -193,6 +193,7 @@ function MetricCard({
   symbol,
   tone,
   compact,
+  ready,
 }: {
   label: string;
   value: string | number;
@@ -200,6 +201,7 @@ function MetricCard({
   symbol: string;
   tone: "cyan" | "violet" | "rose" | "blue";
   compact: boolean;
+  ready: boolean;
 }) {
   return (
     <View style={[styles.metricCard, compact && styles.metricCardCompact]}>
@@ -209,7 +211,7 @@ function MetricCard({
         </View>
         <View style={styles.metricLive}>
           <View style={styles.metricLiveDot} />
-          <Text style={styles.metricLiveText}>LIVE</Text>
+          <Text style={styles.metricLiveText}>{ready ? "SYNCED" : "—"}</Text>
         </View>
       </View>
       <Text style={styles.metricValue}>{value}</Text>
@@ -384,7 +386,7 @@ export default function DashboardScreen() {
         <View style={styles.mainColumn}>
           <View style={[styles.topbar, compact && styles.topbarCompact]}>
             <View style={styles.topbarHeading}>
-              {compact ? <Brand /> : <Text style={styles.topbarEyebrow}>WORKSPACE OVERVIEW</Text>}
+              {compact ? <Brand compact /> : <Text style={styles.topbarEyebrow}>WORKSPACE OVERVIEW</Text>}
               {compact ? null : <Text style={styles.topbarTitle}>Overview</Text>}
             </View>
             <View style={styles.topbarActions}>
@@ -478,6 +480,7 @@ export default function DashboardScreen() {
                   {...card}
                   value={loading || metrics === null ? "—" : card.value}
                   compact={compact}
+                  ready={!loading && metrics !== null && (card.label !== "Open invoices" || metrics.openInvoices !== null)}
                 />
               ))}
             </View>
@@ -593,6 +596,7 @@ const styles = StyleSheet.create({
     width: 242,
   },
   brand: { alignItems: "center", alignSelf: "flex-start", flexDirection: "row", gap: 9, marginBottom: 42 },
+  brandCompact: { marginBottom: 0 },
   brandMark: { alignItems: "center", borderColor: "rgba(181,236,255,.5)", borderRadius: 10, borderWidth: 1, height: 31, justifyContent: "center", width: 31 },
   brandSpark: { color: "#071221", fontSize: 17, fontWeight: "800", lineHeight: 20 },
   brandName: { color: "#f1f5ff", fontSize: 13, fontWeight: "800", letterSpacing: 2.1 },
