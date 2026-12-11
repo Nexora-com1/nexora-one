@@ -1,6 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect, useRouter } from "expo-router";
 import { useCallback, useState } from "react";
+import { signOut } from "@/lib/auth";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { AuthBackdrop } from "@/components/auth/AuthVisuals";
 import {
@@ -203,7 +204,7 @@ function MetricCard({
   return (
     <View style={[styles.metricCard, compact && styles.metricCardCompact]}>
       <View style={styles.metricTop}>
-        <View style={[styles.metricSymbolBox, styles["metricSymbol" + tone[0].toUpperCase() + tone.slice(1)]]}>
+        <View style={[styles.metricSymbolBox, metricToneStyles[tone]]}>
           <Text style={styles.metricSymbol}>{symbol}</Text>
         </View>
         <View style={styles.metricLive}>
@@ -221,7 +222,7 @@ function MetricCard({
 function ActivityRow({ item }: { item: ActivityItem }) {
   return (
     <View style={styles.activityRow}>
-      <View style={[styles.activitySymbolBox, styles["metricSymbol" + item.tone[0].toUpperCase() + item.tone.slice(1)]]}>
+      <View style={[styles.activitySymbolBox, metricToneStyles[item.tone]]}>
         <Text style={styles.activitySymbol}>{item.symbol}</Text>
       </View>
       <View style={styles.activityCopy}>
@@ -309,7 +310,6 @@ export default function DashboardScreen() {
   );
 
   async function handleSignOut() {
-    const { signOut } = await import("@/lib/auth");
     await signOut();
     router.replace("/auth/sign-in");
   }
@@ -392,7 +392,7 @@ export default function DashboardScreen() {
                 accessibilityRole="button"
                 accessibilityLabel="Choose active workspace"
                 accessibilityState={{ expanded: workspaceMenuOpen }}
-                style={styles.workspacePicker}
+                style={[styles.workspacePicker, compact && styles.workspacePickerCompact]}
                 onPress={() => setWorkspaceMenuOpen((isOpen) => !isOpen)}
               >
                 <View style={styles.workspaceStatusDot} />
@@ -453,7 +453,7 @@ export default function DashboardScreen() {
                   <Text style={styles.welcomeMetaText}>{activeOrganization?.currency ?? "—"} DEFAULT CURRENCY</Text>
                 </View>
               </View>
-              <CrystalArtwork />
+              {!compact ? <CrystalArtwork /> : null}
             </View>
 
             {loadError ? (
@@ -476,7 +476,7 @@ export default function DashboardScreen() {
                 <MetricCard
                   key={card.label}
                   {...card}
-                  value={loading ? "—" : card.value}
+                  value={loading || metrics === null ? "—" : card.value}
                   compact={compact}
                 />
               ))}
@@ -623,6 +623,7 @@ const styles = StyleSheet.create({
   topbarTitle: { color: "#f1f5ff", fontSize: 21, fontWeight: "700", letterSpacing: -0.3 },
   topbarActions: { alignItems: "center", flexDirection: "row", gap: 11 },
   workspacePicker: { alignItems: "center", backgroundColor: "rgba(19, 27, 51, 0.84)", borderColor: "rgba(162, 183, 239, 0.16)", borderRadius: 12, borderWidth: 1, flexDirection: "row", gap: 10, maxWidth: 250, minHeight: 48, paddingHorizontal: 12 },
+  workspacePickerCompact: { flex: 1, maxWidth: "100%", minWidth: 0 },
   workspaceStatusDot: { backgroundColor: "#89ebcf", borderRadius: 5, height: 7, shadowColor: "#7affce", shadowOpacity: 0.8, shadowRadius: 7, width: 7 },
   workspacePickerCopy: { flex: 1, minWidth: 0 },
   workspacePickerLabel: { color: "#7e8bab", fontSize: 8, fontWeight: "800", letterSpacing: 1 },
@@ -729,3 +730,11 @@ const styles = StyleSheet.create({
   errorTitle: { color: "#ffc2c2", fontSize: 12, fontWeight: "700" },
   errorText: { color: "#d2a2ae", fontSize: 10, marginTop: 4 },
 });
+
+
+const metricToneStyles = {
+  cyan: styles.metricSymbolCyan,
+  violet: styles.metricSymbolViolet,
+  rose: styles.metricSymbolRose,
+  blue: styles.metricSymbolBlue,
+} as const;
