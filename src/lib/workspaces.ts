@@ -85,28 +85,31 @@ export async function createWorkspace(input: {
     throw new Error("Workspace name must be between 2 and 120 characters.");
   }
 
+  const currency = (input.currency ?? "USD").trim().toUpperCase();
+  const country = (input.country ?? "US").trim().toUpperCase();
+  const timezone = (input.timezone ?? "UTC").trim();
+  const businessEmail = input.businessEmail?.trim() || null;
+
+  if (!/^[A-Z]{3}$/.test(currency)) {
+    throw new Error("Enter a three-letter currency code, such as USD or NGN.");
+  }
+  if (!/^[A-Z]{2}$/.test(country)) {
+    throw new Error("Enter a two-letter country code, such as US or NG.");
+  }
+
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase.rpc("create_business", { p_name: name });
+  const { data, error } = await supabase.rpc("create_business_with_settings", {
+    p_name: name,
+    p_currency: currency,
+    p_country: country,
+    p_timezone: timezone,
+    p_business_email: businessEmail,
+  });
   if (error) throw new Error(error.message);
 
   const created = Array.isArray(data) ? data[0] : data;
   const businessId = created?.business_id;
   if (!businessId) throw new Error("Workspace was created but its ID was not returned.");
-
-  const updates = {
-    currency: (input.currency ?? "USD").trim().toUpperCase().slice(0, 3),
-    country: (input.country ?? "US").trim().toUpperCase().slice(0, 2),
-    timezone: (input.timezone ?? "UTC").trim(),
-    business_email: input.businessEmail?.trim() || null,
-    logo_url: input.logoUrl ?? null,
-  };
-
-  const { error: updateError } = await supabase
-    .from("businesses")
-    .update(updates)
-    .eq("id", businessId);
-
-  if (updateError) throw new Error(updateError.message);
 
   await setActiveWorkspaceId(businessId);
   const workspace = (await getCurrentUserWorkspaces()).find((item) => item.id === businessId);
