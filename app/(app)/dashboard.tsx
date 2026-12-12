@@ -298,6 +298,7 @@ export default function DashboardScreen() {
         { label: "Overview", symbol: "✦", route: "/dashboard" },
         { label: "Inventory", symbol: "▦", route: "/products" },
         { label: "Checkout", symbol: "＋", route: "/checkout" },
+        { label: "Sales", symbol: "▤", route: "/sales" },
         { label: "Customers", symbol: "◎", route: "/customers" },
         { label: "Team", symbol: "◌", route: "/team" },
       ]
@@ -667,3 +668,4 @@ const styles = StyleSheet.create({
   errorText: { color: "#936e7a", fontSize: 10, marginTop: 4 },
   footerNote: { color: "#b5afbd", fontSize: 8, marginTop: 22, textAlign: "center" },
 });
+
