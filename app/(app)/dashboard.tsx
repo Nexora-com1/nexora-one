@@ -1,744 +1,669 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Animated,
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
 import { signOut } from "@/lib/auth";
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { AuthBackdrop } from "@/components/auth/AuthVisuals";
 import {
   getActiveOrganizationId,
   getCurrentUserOrganizations,
+  getCurrentUser,
+  getProfileAvatarDisplayUrl,
+  getWorkspaceMembers,
   setActiveOrganizationId as saveActiveOrganizationId,
   type OrganizationSummary,
+  type WorkspaceMember,
 } from "@/lib/organizations";
 import { getSupabaseClient } from "@/lib/supabase";
 
-type DashboardMetrics = {
-  customers: number;
-  activeProjects: number;
-  openTasks: number;
-  openInvoices: number | null;
+type AnalyticsDay = {
+  day: string;
+  revenue: number;
+  transaction_count: number;
+  average_transaction: number;
+  customer_count: number;
+  member_count: number;
+  low_stock_count: number;
 };
 
-type UpcomingTask = {
+type CustomerRow = {
   id: string;
-  title: string;
-  status: string;
-  due_date: string | null;
+  name: string;
+  email: string | null;
+  created_at: string;
 };
 
-type ActivityItem = {
-  id: string;
-  title: string;
-  detail: string;
-  createdAt: string;
-  symbol: string;
-  tone: "cyan" | "violet" | "rose" | "blue";
-};
+type ChartBucket = { label: string; revenue: number; from: string; to: string };
 
-type DashboardOverview = {
-  metrics: DashboardMetrics;
-  deadlines: UpcomingTask[];
-  activity: ActivityItem[];
-};
+const PERIODS = [7, 30, 90] as const;
 
-const NAVIGATION = [
-  { label: "Overview", symbol: "✦", active: true },
-  { label: "Customers", symbol: "◎" },
-  { label: "Projects", symbol: "◈" },
-  { label: "Tasks", symbol: "◇" },
-  { label: "Invoices", symbol: "▤" },
-  { label: "Payments", symbol: "↗" },
-  { label: "Team & access", symbol: "◌" },
-  { label: "Settings", symbol: "⚙" },
-];
-
-async function loadDashboardOverview(workspace: OrganizationSummary): Promise<DashboardOverview> {
-  const supabase = getSupabaseClient();
-  const [customersResult, projectsResult, tasksResult, deadlinesResult] = await Promise.all([
-    supabase
-      .from("customers")
-      .select("id, name, created_at", { count: "exact" })
-      .eq("business_id", workspace.id)
-      .order("created_at", { ascending: false })
-      .limit(4),
-    supabase
-      .from("projects")
-      .select("id, name, created_at", { count: "exact" })
-      .eq("business_id", workspace.id)
-      .eq("status", "active")
-      .order("created_at", { ascending: false })
-      .limit(4),
-    supabase
-      .from("tasks")
-      .select("id, title, status, created_at", { count: "exact" })
-      .eq("business_id", workspace.id)
-      .neq("status", "done")
-      .order("created_at", { ascending: false })
-      .limit(4),
-    supabase
-      .from("tasks")
-      .select("id, title, status, due_date")
-      .eq("business_id", workspace.id)
-      .neq("status", "done")
-      .not("due_date", "is", null)
-      .order("due_date", { ascending: true })
-      .limit(4),
-  ]);
-
-  const firstError = [customersResult.error, projectsResult.error, tasksResult.error, deadlinesResult.error].find(Boolean);
-  if (firstError) throw new Error(firstError.message);
-
-  const canReadInvoices = workspace.role === "owner" || workspace.role === "admin" || workspace.role === "manager";
-  let openInvoiceCount: number | null = null;
-  let invoiceRows: Array<{ id: string; invoice_number: string; status: string; created_at: string }> = [];
-
-  if (canReadInvoices) {
-    const invoicesResult = await supabase
-      .from("invoices")
-      .select("id, invoice_number, status, created_at", { count: "exact" })
-      .eq("business_id", workspace.id)
-      .in("status", ["sent", "partially_paid", "overdue"])
-      .order("created_at", { ascending: false })
-      .limit(4);
-
-    if (invoicesResult.error) throw new Error(invoicesResult.error.message);
-    openInvoiceCount = invoicesResult.count ?? 0;
-    invoiceRows = invoicesResult.data ?? [];
+function money(value: number, currency: string) {
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency, maximumFractionDigits: 0 }).format(value);
+  } catch {
+    return currency + " " + Math.round(value).toLocaleString();
   }
-
-  const activity: ActivityItem[] = [
-    ...(customersResult.data ?? []).map((customer) => ({
-      id: "customer-" + customer.id,
-      title: customer.name,
-      detail: "Customer added",
-      createdAt: customer.created_at,
-      symbol: "◎",
-      tone: "cyan" as const,
-    })),
-    ...(projectsResult.data ?? []).map((project) => ({
-      id: "project-" + project.id,
-      title: project.name,
-      detail: "Active project",
-      createdAt: project.created_at,
-      symbol: "◈",
-      tone: "violet" as const,
-    })),
-    ...(tasksResult.data ?? []).map((task) => ({
-      id: "task-" + task.id,
-      title: task.title,
-      detail: "Task · " + task.status.replace(/_/g, " "),
-      createdAt: task.created_at,
-      symbol: "◇",
-      tone: "blue" as const,
-    })),
-    ...invoiceRows.map((invoice) => ({
-      id: "invoice-" + invoice.id,
-      title: "Invoice " + invoice.invoice_number,
-      detail: invoice.status === "overdue" ? "Payment overdue" : "Open invoice",
-      createdAt: invoice.created_at,
-      symbol: "▤",
-      tone: "rose" as const,
-    })),
-  ]
-    .sort((first, second) => new Date(second.createdAt).getTime() - new Date(first.createdAt).getTime())
-    .slice(0, 5);
-
-  return {
-    metrics: {
-      customers: customersResult.count ?? 0,
-      activeProjects: projectsResult.count ?? 0,
-      openTasks: tasksResult.count ?? 0,
-      openInvoices: openInvoiceCount,
-    },
-    deadlines: deadlinesResult.data ?? [],
-    activity,
-  };
 }
 
-function Brand({ compact = false }: { compact?: boolean }) {
-  return (
-    <View style={[styles.brand, compact && styles.brandCompact]}>
-      <LinearGradient colors={["#75e9ff", "#5478ff", "#956bff"]} style={styles.brandMark}>
-        <Text style={styles.brandSpark}>✦</Text>
-      </LinearGradient>
-      <Text style={styles.brandName}>NEXORA</Text>
-      <Text style={styles.brandOne}>ONE</Text>
-    </View>
-  );
-}
-
-function CrystalArtwork() {
-  return (
-    <View style={styles.crystalArtwork} accessible={false}>
-      <View style={styles.crystalHaloOuter} />
-      <View style={styles.crystalHaloInner} />
-      <LinearGradient
-        colors={["rgba(177, 248, 255, 0.92)", "rgba(93, 142, 255, 0.76)", "rgba(182, 119, 255, 0.84)"]}
-        start={{ x: 0.08, y: 0.08 }}
-        end={{ x: 0.94, y: 0.95 }}
-        style={styles.crystal}
-      >
-        <View style={styles.crystalFacet} />
-        <View style={styles.crystalGlint} />
-        <Text style={styles.crystalSpark}>✦</Text>
-      </LinearGradient>
-    </View>
-  );
-}
-
-function MetricCard({
-  label,
-  value,
-  detail,
-  symbol,
-  tone,
-  compact,
-  ready,
-}: {
-  label: string;
-  value: string | number;
-  detail: string;
-  symbol: string;
-  tone: "cyan" | "violet" | "rose" | "blue";
-  compact: boolean;
-  ready: boolean;
-}) {
-  return (
-    <View style={[styles.metricCard, compact && styles.metricCardCompact]}>
-      <View style={styles.metricTop}>
-        <View style={[styles.metricSymbolBox, metricToneStyles[tone]]}>
-          <Text style={styles.metricSymbol}>{symbol}</Text>
-        </View>
-        <View style={styles.metricLive}>
-          <View style={styles.metricLiveDot} />
-          <Text style={styles.metricLiveText}>{ready ? "SYNCED" : "—"}</Text>
-        </View>
-      </View>
-      <Text style={styles.metricValue}>{value}</Text>
-      <Text style={styles.metricLabel}>{label}</Text>
-      <Text style={styles.metricDetail}>{detail}</Text>
-    </View>
-  );
-}
-
-function ActivityRow({ item }: { item: ActivityItem }) {
-  return (
-    <View style={styles.activityRow}>
-      <View style={[styles.activitySymbolBox, metricToneStyles[item.tone]]}>
-        <Text style={styles.activitySymbol}>{item.symbol}</Text>
-      </View>
-      <View style={styles.activityCopy}>
-        <Text numberOfLines={1} style={styles.activityTitle}>{item.title}</Text>
-        <Text style={styles.activityDetail}>{item.detail}</Text>
-      </View>
-      <Text style={styles.activityDate}>{formatDate(item.createdAt.slice(0, 10))}</Text>
-    </View>
-  );
-}
-
-function formatDate(value: string) {
-  const date = new Date(value.length === 10 ? value + "T00:00:00" : value);
-  if (Number.isNaN(date.getTime())) return value;
+function shortDate(value: string) {
+  const date = new Date(value + "T12:00:00");
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-function formatStatus(value: string) {
-  return value.replace(/_/g, " ").replace(/^./, (letter) => letter.toUpperCase());
+function initials(name: string | null | undefined) {
+  return (name || "N").trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0).toUpperCase()).join("") || "N";
+}
+
+function NavLink({ label, symbol, active, onPress }: { label: string; symbol: string; active?: boolean; onPress: () => void }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      onPress={onPress}
+      style={({ hovered, pressed }: any) => [
+        styles.navLink,
+        active && styles.navLinkActive,
+        hovered && !active && styles.navLinkHover,
+        pressed && styles.navLinkPressed,
+      ]}
+    >
+      <Text style={[styles.navSymbol, active && styles.navSymbolActive]}>{symbol}</Text>
+      <Text style={[styles.navText, active && styles.navTextActive]}>{label}</Text>
+      {active ? <View style={styles.navDot} /> : null}
+    </Pressable>
+  );
+}
+
+function InteractiveCard({ children, style }: { children: React.ReactNode; style?: any }) {
+  const scale = useRef(new Animated.Value(1)).current;
+  const animate = (toValue: number) => Animated.spring(scale, { toValue, speed: 18, bounciness: 3, useNativeDriver: true }).start();
+  return (
+    <Pressable onHoverIn={() => animate(1.012)} onHoverOut={() => animate(1)} onPressIn={() => animate(0.994)} onPressOut={() => animate(1)}>
+      <Animated.View style={[styles.card, style, { transform: [{ scale }] }]}>{children}</Animated.View>
+    </Pressable>
+  );
+}
+
+function MetricCard({ label, value, detail, symbol, accent }: { label: string; value: string; detail: string; symbol: string; accent: string }) {
+  return (
+    <InteractiveCard style={styles.metricCard}>
+      <View style={styles.metricTop}>
+        <View style={[styles.metricIcon, { backgroundColor: accent + "16", borderColor: accent + "35" }]}>
+          <Text style={[styles.metricIconText, { color: accent }]}>{symbol}</Text>
+        </View>
+        <Text style={styles.metricMore}>↗</Text>
+      </View>
+      <Text style={styles.metricLabel}>{label}</Text>
+      <Text numberOfLines={1} adjustsFontSizeToFit style={styles.metricValue}>{value}</Text>
+      <Text style={styles.metricDetail}>{detail}</Text>
+    </InteractiveCard>
+  );
+}
+
+function ChartBar({
+  bucket, max, currency, selected, onSelect,
+}: { bucket: ChartBucket; max: number; currency: string; selected: boolean; onSelect: () => void }) {
+  const progress = useRef(new Animated.Value(0)).current;
+  const ratio = Math.max(bucket.revenue / max, bucket.revenue > 0 ? 0.045 : 0.012);
+  useEffect(() => {
+    progress.setValue(0);
+    Animated.spring(progress, { toValue: ratio, speed: 12, bounciness: 1, useNativeDriver: false }).start();
+  }, [ratio, progress]);
+  const height = progress.interpolate({ inputRange: [0, 1], outputRange: [0, 130] });
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={shortDate(bucket.from) + " revenue " + money(bucket.revenue, currency)}
+      onPress={onSelect}
+      onHoverIn={onSelect}
+      style={styles.chartColumn}
+    >
+      <View style={styles.chartBarArea}>
+        {selected ? <Text numberOfLines={1} style={styles.chartTooltip}>{money(bucket.revenue, currency)}</Text> : null}
+        <View style={styles.chartTrack}>
+          <Animated.View style={{ width: "100%", height, borderRadius: 9, overflow: "hidden" }}>
+            <LinearGradient
+              colors={selected ? ["#b89dff", "#7555d9"] : ["#d0c2ff", "#9477e9"]}
+              start={{ x: 0.25, y: 0 }}
+              end={{ x: 0.85, y: 1 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
+        </View>
+      </View>
+      <Text style={[styles.chartLabel, selected && styles.chartLabelActive]}>{bucket.label}</Text>
+    </Pressable>
+  );
+}
+
+function RevenueChart({ rows, currency, period, onPeriodChange }: {
+  rows: AnalyticsDay[];
+  currency: string;
+  period: number;
+  onPeriodChange: (value: 7 | 30 | 90) => void;
+}) {
+  const buckets = useMemo<ChartBucket[]>(() => {
+    if (!rows.length) return [];
+    const groupSize = rows.length <= 7 ? 1 : Math.ceil(rows.length / 12);
+    const result: ChartBucket[] = [];
+    for (let start = 0; start < rows.length; start += groupSize) {
+      const section = rows.slice(start, start + groupSize);
+      const from = section[0].day;
+      const to = section[section.length - 1].day;
+      result.push({
+        label: shortDate(from),
+        from,
+        to,
+        revenue: section.reduce((sum, row) => sum + Number(row.revenue || 0), 0),
+      });
+    }
+    return result;
+  }, [rows]);
+  const [selected, setSelected] = useState(-1);
+  useEffect(() => setSelected(Math.max(0, buckets.length - 1)), [buckets]);
+  const max = Math.max(1, ...buckets.map((bucket) => bucket.revenue));
+  const total = buckets.reduce((sum, bucket) => sum + bucket.revenue, 0);
+
+  return (
+    <View style={styles.chartCard}>
+      <View style={styles.chartHeader}>
+        <View>
+          <Text style={styles.cardEyebrow}>REVENUE</Text>
+          <Text style={styles.chartTitle}>{money(total, currency)}</Text>
+          <Text style={styles.chartSubtitle}>Confirmed income across the selected period</Text>
+        </View>
+        <View style={styles.periodSwitch}>
+          {PERIODS.map((days) => (
+            <Pressable key={days} onPress={() => onPeriodChange(days)} style={[styles.periodButton, period === days && styles.periodButtonActive]}>
+              <Text style={[styles.periodText, period === days && styles.periodTextActive]}>{days}D</Text>
+            </Pressable>
+          ))}
+        </View>
+      </View>
+      <View style={styles.chartArea}>
+        {buckets.length ? buckets.map((bucket, index) => (
+          <ChartBar
+            key={bucket.from}
+            bucket={bucket}
+            max={max}
+            currency={currency}
+            selected={selected === index}
+            onSelect={() => setSelected(index)}
+          />
+        )) : <Text style={styles.emptyText}>No sales in this period yet. Your activity will appear here.</Text>}
+      </View>
+      <View style={styles.chartFoot}>
+        <Text style={styles.chartFootText}>{buckets[0] ? shortDate(buckets[0].from) : ""}</Text>
+        <View style={styles.chartLegendDot} />
+        <Text style={styles.chartFootText}>DAILY REVENUE</Text>
+        <Text style={styles.chartFootText}>{buckets.length ? shortDate(buckets[buckets.length - 1].to) : ""}</Text>
+      </View>
+    </View>
+  );
+}
+
+function Avatar({ url, name, size = 38 }: { url: string | null; name: string | null; size?: number }) {
+  if (url) return <Image source={{ uri: url }} style={{ width: size, height: size, borderRadius: size / 2 }} />;
+  return (
+    <View style={[styles.avatarFallback, { width: size, height: size, borderRadius: size / 2 }]}>
+      <Text style={styles.avatarInitial}>{initials(name)}</Text>
+    </View>
+  );
 }
 
 export default function DashboardScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const compact = width < 900;
-  const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
-  const [activeOrganization, setActiveOrganization] = useState<OrganizationSummary | null>(null);
-  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
-  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
-  const [deadlines, setDeadlines] = useState<UpcomingTask[]>([]);
-  const [activity, setActivity] = useState<ActivityItem[]>([]);
+  const [workspaces, setWorkspaces] = useState<OrganizationSummary[]>([]);
+  const [workspace, setWorkspace] = useState<OrganizationSummary | null>(null);
+  const [days, setDays] = useState<7 | 30 | 90>(30);
+  const [analytics, setAnalytics] = useState<AnalyticsDay[]>([]);
+  const [customers, setCustomers] = useState<CustomerRow[]>([]);
+  const [members, setMembers] = useState<WorkspaceMember[]>([]);
+  const [profileName, setProfileName] = useState<string | null>(null);
+  const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState("");
+  const [error, setError] = useState("");
 
-  useFocusEffect(
-    useCallback(() => {
-      let mounted = true;
+  const loadWorkspace = useCallback(async (selectedWorkspace: OrganizationSummary, range: 7 | 30 | 90) => {
+    const supabase = getSupabaseClient();
+    const [analyticsResult, customersResult, memberRows, user] = await Promise.all([
+      supabase.rpc("get_business_dashboard_analytics", { p_business_id: selectedWorkspace.id, p_days: range }),
+      supabase.from("customers").select("id, name, email, created_at").eq("business_id", selectedWorkspace.id).order("created_at", { ascending: false }).limit(5),
+      getWorkspaceMembers(selectedWorkspace.id),
+      getCurrentUser(),
+    ]);
+    if (analyticsResult.error) throw new Error(analyticsResult.error.message);
+    if (customersResult.error) throw new Error(customersResult.error.message);
+    const { data: profile, error: profileError } = await supabase.from("profiles").select("full_name, avatar_url").eq("id", user.id).maybeSingle();
+    if (profileError) throw new Error(profileError.message);
+    const signedMembers = await Promise.all(memberRows.slice(0, 5).map(async (member) => ({
+      ...member,
+      avatarUrl: await getProfileAvatarDisplayUrl(member.avatarUrl),
+    })));
+    const signedProfile = await getProfileAvatarDisplayUrl(profile?.avatar_url ?? null);
+    setWorkspace(selectedWorkspace);
+    setAnalytics((analyticsResult.data ?? []) as AnalyticsDay[]);
+    setCustomers(customersResult.data ?? []);
+    setMembers(signedMembers);
+    setProfileName(profile?.full_name ?? user.user_metadata?.full_name ?? user.email ?? null);
+    setProfileAvatar(signedProfile);
+  }, []);
 
-      async function refresh() {
-        setLoading(true);
-        setLoadError("");
-
-        let nextOrganizations: OrganizationSummary[];
-        try {
-          nextOrganizations = await getCurrentUserOrganizations();
-        } catch {
-          router.replace("/auth/sign-in");
-          return;
-        }
-
-        if (!nextOrganizations.length) {
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    async function load() {
+      setLoading(true);
+      setError("");
+      try {
+        const next = await getCurrentUserOrganizations();
+        if (!next.length) {
           router.replace("/onboarding/create-organization");
           return;
         }
-
-        try {
-          const savedId = await getActiveOrganizationId();
-          const selected = nextOrganizations.find((organization) => organization.id === savedId) ?? nextOrganizations[0];
-          const overview = await loadDashboardOverview(selected);
-
-          if (mounted) {
-            setOrganizations(nextOrganizations);
-            setActiveOrganization(selected);
-            setMetrics(overview.metrics);
-            setDeadlines(overview.deadlines);
-            setActivity(overview.activity);
-          }
-        } catch (caughtError) {
-          if (mounted) {
-            setOrganizations(nextOrganizations);
-            const savedId = await getActiveOrganizationId().catch(() => null);
-            setActiveOrganization(nextOrganizations.find((organization) => organization.id === savedId) ?? nextOrganizations[0]);
-            setLoadError(caughtError instanceof Error ? caughtError.message : "We couldn't load this workspace.");
-          }
-        } finally {
-          if (mounted) setLoading(false);
+        const saved = await getActiveOrganizationId();
+        const selected = next.find((item) => item.id === saved) ?? next[0];
+        if (active) setWorkspaces(next);
+        await loadWorkspace(selected, days);
+      } catch (caught) {
+        if (active) {
+          setError(caught instanceof Error ? caught.message : "We couldn't load your workspace.");
+          if (/sign in|authentication/i.test(caught instanceof Error ? caught.message : "")) router.replace("/auth/sign-in");
         }
+      } finally {
+        if (active) setLoading(false);
       }
+    }
+    void load();
+    return () => { active = false; };
+  }, [days, loadWorkspace, router]));
 
-      void refresh();
-      return () => {
-        mounted = false;
-      };
-    }, [router])
-  );
+  const revenue = analytics.reduce((sum, row) => sum + Number(row.revenue || 0), 0);
+  const transactions = analytics.reduce((sum, row) => sum + Number(row.transaction_count || 0), 0);
+  const average = transactions ? revenue / transactions : 0;
+  const latestAnalytics = analytics[analytics.length - 1];
+  const retail = workspace?.workspaceType === "small_retail";
+  const nav = retail
+    ? [
+        { label: "Overview", symbol: "✦", route: "/dashboard" },
+        { label: "Inventory", symbol: "▦", route: "/products" },
+        { label: "Checkout", symbol: "＋", route: "/checkout" },
+        { label: "Customers", symbol: "◎", route: "/customers" },
+        { label: "Team", symbol: "◌", route: "/team" },
+      ]
+    : [
+        { label: "Overview", symbol: "✦", route: "/dashboard" },
+        { label: "Customers", symbol: "◎", route: "/customers" },
+        { label: "Projects", symbol: "◈", route: null },
+        { label: "Tasks", symbol: "◇", route: null },
+        { label: "Team", symbol: "◌", route: "/team" },
+        { label: "Invoices", symbol: "▤", route: null },
+      ];
+
+  async function chooseWorkspace(next: OrganizationSummary) {
+    setPickerOpen(false);
+    setLoading(true);
+    try {
+      await saveActiveOrganizationId(next.id);
+      setWorkspaces(workspaces);
+      await loadWorkspace(next, days);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Couldn't switch workspaces.");
+    } finally {
+      setLoading(false);
+    }
+  }
 
   async function handleSignOut() {
     await signOut();
     router.replace("/auth/sign-in");
   }
 
-  async function handleWorkspaceChange(organization: OrganizationSummary) {
-    setWorkspaceMenuOpen(false);
-    setLoading(true);
-    setLoadError("");
-    try {
-      await saveActiveOrganizationId(organization.id);
-      const overview = await loadDashboardOverview(organization);
-      setActiveOrganization(organization);
-      setMetrics(overview.metrics);
-      setDeadlines(overview.deadlines);
-      setActivity(overview.activity);
-    } catch (caughtError) {
-      setLoadError(caughtError instanceof Error ? caughtError.message : "We couldn't load this workspace.");
-    } finally {
-      setLoading(false);
-    }
+  const content = (
+    <ScrollView contentContainerStyle={[styles.content, compact && styles.contentCompact]} showsVerticalScrollIndicator={false}>
+      <View style={[styles.topbar, compact && styles.topbarCompact]}>
+        <View style={styles.topbarCopy}>
+          <Text style={styles.eyebrow}>{retail ? "RETAIL WORKSPACE" : "BUSINESS WORKSPACE"}</Text>
+          <Text style={styles.pageTitle}>Good to see you{profileName ? ", " + profileName.split(" ")[0] : ""}.</Text>
+          <Text style={styles.pageSubtitle}>Here’s the latest from {workspace?.name ?? "your workspace"}.</Text>
+        </View>
+        <View style={[styles.topbarActions, compact && styles.topbarActionsCompact]}>
+          <Pressable onPress={() => setPickerOpen((open) => !open)} style={styles.workspaceButton}>
+            <View style={styles.workspacePip} />
+            <Text numberOfLines={1} style={styles.workspaceButtonText}>{workspace?.name ?? "Workspace"}</Text>
+            <Text style={styles.workspaceChevron}>{pickerOpen ? "⌃" : "⌄"}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Open profile" onPress={() => router.push("/profile")} style={styles.profileButton}>
+            <Avatar url={profileAvatar} name={profileName} size={37} />
+          </Pressable>
+        </View>
+      </View>
+
+      {pickerOpen ? (
+        <View style={styles.workspaceMenu}>
+          <Text style={styles.menuEyebrow}>YOUR WORKSPACES</Text>
+          {workspaces.map((item) => (
+            <Pressable key={item.id} onPress={() => void chooseWorkspace(item)} style={styles.workspaceOption}>
+              <View style={styles.workspacePip} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.workspaceOptionTitle}>{item.name}</Text>
+                <Text style={styles.workspaceOptionMeta}>{item.workspaceType === "small_retail" ? "SMALL RETAIL" : "ORGANIZATION"} · {item.role.toUpperCase()}</Text>
+              </View>
+              {item.id === workspace?.id ? <Text style={styles.selectedCheck}>✓</Text> : null}
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+
+      {compact ? (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.mobileNav}>
+          {nav.filter((item) => item.route).map((item) => (
+            <NavLink key={item.label} label={item.label} symbol={item.symbol} active={item.label === "Overview"} onPress={() => router.push(item.route as any)} />
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {error ? <View style={styles.errorBanner}><Text style={styles.errorTitle}>Some details didn’t load.</Text><Text style={styles.errorText}>{error}</Text></View> : null}
+
+      <View style={[styles.hero, compact && styles.heroCompact]}>
+        <LinearGradient colors={["#ffffff", "#f3eeff", "#ebe5ff"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+        <View style={styles.heroAura} />
+        <View style={styles.heroAuraSmall} />
+        <View style={styles.heroContent}>
+          <View style={styles.heroBadge}><View style={styles.badgeDot} /><Text style={styles.heroBadgeText}>LIVE WORKSPACE OVERVIEW</Text></View>
+          <Text style={styles.heroTitle}>{retail ? "Your shop, at a glance." : "Your business, in clear view."}</Text>
+          <Text style={styles.heroCopy}>{retail ? "Sales, products, stock and people—together in one calm space." : "Customers, team activity and confirmed revenue—together in one calm space."}</Text>
+          <View style={styles.heroActions}>
+            {retail ? (
+              <Pressable onPress={() => router.push("/checkout")} style={styles.primaryAction}><Text style={styles.primaryActionText}>＋  Start a sale</Text></Pressable>
+            ) : (
+              <Pressable onPress={() => router.push("/customers")} style={styles.primaryAction}><Text style={styles.primaryActionText}>＋  Add customer</Text></Pressable>
+            )}
+            <Pressable onPress={() => router.push("/team")} style={styles.secondaryAction}><Text style={styles.secondaryActionText}>Invite your team  →</Text></Pressable>
+          </View>
+        </View>
+        {!compact ? <View style={styles.heroArt}>
+          <View style={styles.heroOrbBack} />
+          <View style={styles.heroOrb}>
+            <LinearGradient colors={["#ffffff", "#dfd3ff", "#a68beb"]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />
+            <Text style={styles.heroSparkle}>✦</Text>
+          </View>
+          <View style={styles.heroGlassTag}><Text style={styles.heroGlassTagLabel}>ACTIVE {workspace?.memberLabel.toUpperCase() ?? "TEAM"}</Text><Text style={styles.heroGlassTagValue}>{latestAnalytics?.member_count ?? 0} people</Text></View>
+        </View> : null}
+      </View>
+
+      <View style={styles.metricsGrid}>
+        <MetricCard label="Revenue" value={money(revenue, workspace?.currency ?? "USD")} detail={"Last " + days + " days"} symbol="↗" accent="#7657d8" />
+        <MetricCard label={retail ? "Sales" : "Transactions"} value={transactions.toLocaleString()} detail={retail ? "Completed checkouts" : "Confirmed payments"} symbol="▤" accent="#3d9dba" />
+        <MetricCard label="Average sale" value={money(average, workspace?.currency ?? "USD")} detail="Per transaction" symbol="◌" accent="#9a73df" />
+        <MetricCard label="Customers" value={(latestAnalytics?.customer_count ?? 0).toLocaleString()} detail="In this workspace" symbol="◎" accent="#d18aaf" />
+      </View>
+
+      <View style={styles.mainGrid}>
+        <View style={styles.chartWrap}>
+          {loading ? <View style={styles.loadingCard}><ActivityIndicator color="#7657d8" /><Text style={styles.loadingText}>Refreshing your workspace…</Text></View> : (
+            <RevenueChart rows={analytics} currency={workspace?.currency ?? "USD"} period={days} onPeriodChange={setDays} />
+          )}
+        </View>
+        <InteractiveCard style={styles.insightCard}>
+          <View style={styles.insightHeader}>
+            <View>
+              <Text style={styles.cardEyebrow}>WORKSPACE PULSE</Text>
+              <Text style={styles.insightTitle}>{retail ? "Stock watch" : "Your people"}</Text>
+            </View>
+            <View style={styles.insightIcon}><Text style={styles.insightIconText}>{retail ? "▦" : "◌"}</Text></View>
+          </View>
+          {retail ? (
+            <>
+              <Text style={styles.insightValue}>{(latestAnalytics?.low_stock_count ?? 0).toLocaleString()}</Text>
+              <Text style={styles.insightCopy}>products at or below their reorder level</Text>
+              <Pressable onPress={() => router.push("/products")} style={styles.inlineAction}><Text style={styles.inlineActionText}>Review inventory  →</Text></Pressable>
+            </>
+          ) : (
+            <>
+              <Text style={styles.insightValue}>{(latestAnalytics?.member_count ?? 0).toLocaleString()}</Text>
+              <Text style={styles.insightCopy}>people have access to this workspace</Text>
+              <Pressable onPress={() => router.push("/team")} style={styles.inlineAction}><Text style={styles.inlineActionText}>Manage team  →</Text></Pressable>
+            </>
+          )}
+          <View style={styles.insightDivider} />
+          <Text style={styles.insightFoot}>{retail ? "Stock updates are recorded with each checkout." : "Keep roles clear and job titles tailored to your team."}</Text>
+        </InteractiveCard>
+      </View>
+
+      <View style={styles.lowerGrid}>
+        <InteractiveCard style={styles.listCard}>
+          <View style={styles.listHeader}>
+            <View><Text style={styles.cardEyebrow}>CUSTOMER MANAGEMENT</Text><Text style={styles.listTitle}>Recent customers</Text></View>
+            <Pressable onPress={() => router.push("/customers")}><Text style={styles.viewAll}>View all  →</Text></Pressable>
+          </View>
+          {customers.length ? customers.slice(0, 4).map((customer) => (
+            <View key={customer.id} style={styles.customerRow}>
+              <View style={styles.customerIcon}><Text style={styles.customerIconText}>{initials(customer.name)}</Text></View>
+              <View style={styles.customerCopy}><Text numberOfLines={1} style={styles.customerName}>{customer.name}</Text><Text numberOfLines={1} style={styles.customerEmail}>{customer.email || "Customer record"}</Text></View>
+              <Text style={styles.customerDate}>{shortDate(customer.created_at.slice(0, 10))}</Text>
+            </View>
+          )) : <Text style={styles.emptyText}>Add your first customer to start building your business book.</Text>}
+          <Pressable onPress={() => router.push("/customers")} style={styles.listFooter}><Text style={styles.inlineActionText}>Open customer book  →</Text></Pressable>
+        </InteractiveCard>
+
+        <InteractiveCard style={styles.listCard}>
+          <View style={styles.listHeader}>
+            <View><Text style={styles.cardEyebrow}>TEAM & ACCESS</Text><Text style={styles.listTitle}>Your {workspace?.memberLabel ?? "team"}</Text></View>
+            <Pressable onPress={() => router.push("/team")}><Text style={styles.viewAll}>Manage  →</Text></Pressable>
+          </View>
+          {members.length ? members.slice(0, 4).map((member) => (
+            <View key={member.userId} style={styles.memberRow}>
+              <Avatar url={member.avatarUrl} name={member.fullName} size={36} />
+              <View style={styles.memberCopy}><Text numberOfLines={1} style={styles.customerName}>{member.fullName || "Nexora member"}</Text><Text numberOfLines={1} style={styles.customerEmail}>{member.jobTitle}</Text></View>
+              <Text style={styles.rolePill}>{member.role.toUpperCase()}</Text>
+            </View>
+          )) : <Text style={styles.emptyText}>Invite a trusted teammate to share the work.</Text>}
+          <Pressable onPress={() => router.push("/team")} style={styles.listFooter}><Text style={styles.inlineActionText}>Invite someone  →</Text></Pressable>
+        </InteractiveCard>
+      </View>
+
+      <Text style={styles.footerNote}>Nexora One · Built around the way your business works</Text>
+    </ScrollView>
+  );
+
+  if (loading && !workspace) {
+    return <View style={styles.loadingRoot}><ActivityIndicator color="#7657d8" size="large" /><Text style={styles.loadingText}>Opening your workspace…</Text></View>;
   }
-
-  const metricsToShow = metrics ?? {
-    customers: 0,
-    activeProjects: 0,
-    openTasks: 0,
-    openInvoices: null,
-  };
-
-  const metricCards = [
-    { label: "Customers", value: metricsToShow.customers, detail: "In this workspace", symbol: "◎", tone: "cyan" as const },
-    { label: "Active projects", value: metricsToShow.activeProjects, detail: "Moving forward now", symbol: "◈", tone: "violet" as const },
-    { label: "Open tasks", value: metricsToShow.openTasks, detail: "Still to be completed", symbol: "◇", tone: "blue" as const },
-    {
-      label: "Open invoices",
-      value: metricsToShow.openInvoices === null ? "—" : metricsToShow.openInvoices,
-      detail: metricsToShow.openInvoices === null ? "Available to managers and above" : "Awaiting payment",
-      symbol: "▤",
-      tone: "rose" as const,
-    },
-  ];
 
   return (
     <View style={styles.root}>
-      <AuthBackdrop />
-      <View style={[styles.shell, compact && styles.shellCompact]}>
-        {!compact ? (
-          <View style={styles.sidebar}>
-            <Brand />
-            <Text style={styles.sidebarLabel}>WORKSPACE</Text>
-            <Text style={styles.sidebarIntro}>Your business, in focus.</Text>
-            <Text style={[styles.sidebarLabel, styles.navigationLabel]}>NAVIGATION</Text>
-            <View style={styles.navigation}>
-              {NAVIGATION.map((item) => (
-                <View key={item.label} style={[styles.navItem, item.active && styles.navItemActive, !item.active && styles.navItemMuted]}>
-                  <Text style={[styles.navSymbol, item.active && styles.navSymbolActive]}>{item.symbol}</Text>
-                  <Text style={[styles.navText, item.active && styles.navTextActive]}>{item.label}</Text>
-                  {item.active ? <View style={styles.navActiveDot} /> : <Text style={styles.navSoon}>SOON</Text>}
-                </View>
-              ))}
-            </View>
-            <View style={styles.sidebarFooter}>
-              <View style={styles.sidebarFooterOrb}>
-                <Text style={styles.sidebarFooterSpark}>✦</Text>
-              </View>
-              <Text style={styles.sidebarFooterTitle}>A clearer day starts here.</Text>
-              <Text style={styles.sidebarFooterCopy}>Bring customers, delivery, and payments into one calm view.</Text>
+      {!compact ? (
+        <View style={styles.sidebar}>
+          <View style={styles.brandRow}><View style={styles.brandMark}><Text style={styles.brandMarkText}>N</Text></View><View><Text style={styles.brandName}>nexora</Text><Text style={styles.brandSub}>ONE WORKSPACE</Text></View></View>
+          <Text style={styles.sidebarEyebrow}>WORKSPACE</Text>
+          <View style={styles.sideWorkspace}><View style={styles.workspacePip} /><View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.sideWorkspaceName}>{workspace?.name ?? "Loading"}</Text><Text style={styles.sideWorkspaceType}>{retail ? "SMALL RETAIL" : "ORGANIZATION"}</Text></View><Text style={styles.workspaceChevron}>⌄</Text></View>
+          <Text style={[styles.sidebarEyebrow, styles.navEyebrow]}>YOUR SPACE</Text>
+          <View style={styles.navStack}>
+            {nav.map((item) => item.route ? <NavLink key={item.label} label={item.label} symbol={item.symbol} active={item.label === "Overview"} onPress={() => item.label === "Overview" ? router.push("/dashboard") : router.push(item.route as any)} /> : (
+              <View key={item.label} style={styles.navLinkMuted}><Text style={styles.navSymbol}>{item.symbol}</Text><Text style={styles.navText}>{item.label}</Text><Text style={styles.soonTag}>SOON</Text></View>
+            ))}
+          </View>
+          <View style={styles.sidebarBottom}>
+            <Pressable onPress={() => router.push("/profile")} style={styles.sideProfile}><Avatar url={profileAvatar} name={profileName} size={34} /><View style={{ flex: 1 }}><Text numberOfLines={1} style={styles.sideProfileName}>{profileName || "Your profile"}</Text><Text style={styles.sideProfileMeta}>{workspace?.role.toUpperCase() ?? "MEMBER"}</Text></View><Text style={styles.profileArrow}>›</Text></Pressable>
+            <Pressable onPress={handleSignOut} style={styles.signOut}><Text style={styles.signOutGlyph}>↗</Text><Text style={styles.signOutText}>Sign out</Text></Pressable>
+          </View>
+        </View>
+      ) : null}
+      <View style={styles.main}>
+        {compact ? (
+          <View style={styles.mobileHeader}>
+            <View style={styles.brandRow}><View style={styles.brandMark}><Text style={styles.brandMarkText}>N</Text></View><Text style={styles.brandName}>nexora</Text></View>
+            <View style={styles.mobileActions}>
+              <Pressable onPress={() => router.push("/profile")}><Avatar url={profileAvatar} name={profileName} size={34} /></Pressable>
+              <Pressable onPress={handleSignOut} style={styles.mobileSignOut}><Text style={styles.signOutText}>Sign out</Text></Pressable>
             </View>
           </View>
         ) : null}
-
-        <View style={styles.mainColumn}>
-          <View style={[styles.topbar, compact && styles.topbarCompact]}>
-            <View style={styles.topbarHeading}>
-              {compact ? <Brand compact /> : <Text style={styles.topbarEyebrow}>WORKSPACE OVERVIEW</Text>}
-              {compact ? null : <Text style={styles.topbarTitle}>Overview</Text>}
-            </View>
-            <View style={styles.topbarActions}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Choose active workspace"
-                accessibilityState={{ expanded: workspaceMenuOpen }}
-                style={[styles.workspacePicker, compact && styles.workspacePickerCompact]}
-                onPress={() => setWorkspaceMenuOpen((isOpen) => !isOpen)}
-              >
-                <View style={styles.workspaceStatusDot} />
-                <View style={styles.workspacePickerCopy}>
-                  <Text style={styles.workspacePickerLabel}>ACTIVE WORKSPACE</Text>
-                  <Text numberOfLines={1} style={styles.workspacePickerName}>{activeOrganization?.name ?? "Loading…"}</Text>
-                </View>
-                <Text style={styles.workspacePickerArrow}>{workspaceMenuOpen ? "⌃" : "⌄"}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" style={styles.signOutButton} onPress={handleSignOut}>
-                <Text style={styles.signOutSymbol}>↗</Text>
-                <Text style={styles.signOutText}>Sign out</Text>
-              </Pressable>
-            </View>
-          </View>
-
-          {workspaceMenuOpen ? (
-            <View style={styles.workspaceMenu}>
-              <Text style={styles.workspaceMenuLabel}>YOUR WORKSPACES</Text>
-              {organizations.map((organization) => (
-                <Pressable
-                  key={organization.id}
-                  accessibilityRole="button"
-                  onPress={() => void handleWorkspaceChange(organization)}
-                  style={[styles.workspaceOption, activeOrganization?.id === organization.id && styles.workspaceOptionActive]}
-                >
-                  <View style={styles.workspaceOptionCopy}>
-                    <Text style={styles.workspaceOptionName}>{organization.name}</Text>
-                    <Text style={styles.workspaceOptionMeta}>{organization.role.toUpperCase()} · {organization.currency}</Text>
-                  </View>
-                  <Text style={styles.workspaceOptionStatus}>{activeOrganization?.id === organization.id ? "SELECTED" : "SWITCH"}</Text>
-                </Pressable>
-              ))}
-            </View>
-          ) : null}
-
-          <ScrollView contentContainerStyle={[styles.content, compact && styles.contentCompact]}>
-            <View style={styles.welcomeCard}>
-              <LinearGradient
-                colors={["rgba(20, 42, 91, 0.97)", "rgba(15, 20, 51, 0.96)", "rgba(41, 22, 76, 0.96)"]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={StyleSheet.absoluteFill}
-              />
-              <View style={styles.welcomeGlow} />
-              <View style={styles.welcomeCopy}>
-                <View style={styles.welcomeBadge}>
-                  <View style={styles.welcomeBadgeDot} />
-                  <Text style={styles.welcomeBadgeText}>YOUR WORKSPACE IS READY</Text>
-                </View>
-                <Text style={styles.welcomeTitle}>Your business, in clear view.</Text>
-                <Text style={styles.welcomeDescription}>
-                  Keep customers, projects, tasks, and payments connected in one place.
-                </Text>
-                <View style={styles.welcomeMeta}>
-                  <Text style={styles.welcomeMetaText}>{activeOrganization?.role.toUpperCase() ?? "WORKSPACE"} ACCESS</Text>
-                  <View style={styles.welcomeMetaDivider} />
-                  <Text style={styles.welcomeMetaText}>{activeOrganization?.currency ?? "—"} DEFAULT CURRENCY</Text>
-                </View>
-              </View>
-              {!compact ? <CrystalArtwork /> : null}
-            </View>
-
-            {loadError ? (
-              <View style={styles.errorBanner}>
-                <Text style={styles.errorTitle}>Some workspace details couldn’t load.</Text>
-                <Text style={styles.errorText}>{loadError}</Text>
-              </View>
-            ) : null}
-
-            <View style={styles.sectionHeading}>
-              <View>
-                <Text style={styles.sectionEyebrow}>AT A GLANCE</Text>
-                <Text style={styles.sectionTitle}>The essentials</Text>
-              </View>
-              <Text style={styles.sectionHint}>{loading ? "Refreshing…" : "Live workspace data"}</Text>
-            </View>
-
-            <View style={[styles.metricGrid, compact && styles.metricGridCompact]}>
-              {metricCards.map((card) => (
-                <MetricCard
-                  key={card.label}
-                  {...card}
-                  value={loading || metrics === null ? "—" : card.value}
-                  compact={compact}
-                  ready={!loading && metrics !== null && (card.label !== "Open invoices" || metrics.openInvoices !== null)}
-                />
-              ))}
-            </View>
-
-            <View style={[styles.panelGrid, compact && styles.panelGridCompact]}>
-              <View style={[styles.panel, styles.deadlinePanel]}>
-                <View style={styles.panelHeader}>
-                  <View>
-                    <Text style={styles.panelEyebrow}>STAY AHEAD</Text>
-                    <Text style={styles.panelTitle}>Deadlines</Text>
-                  </View>
-                  <View style={styles.panelIcon}><Text style={styles.panelIconText}>⌁</Text></View>
-                </View>
-
-                {loading ? (
-                  <View style={styles.panelLoading}><ActivityIndicator color="#9be8ff" /><Text style={styles.panelEmptyText}>Loading your schedule…</Text></View>
-                ) : deadlines.length ? (
-                  deadlines.map((task) => {
-                    const today = new Date();
-                    const localToday = [today.getFullYear(), String(today.getMonth() + 1).padStart(2, "0"), String(today.getDate()).padStart(2, "0")].join("-");
-                    const overdue = Boolean(task.due_date && task.due_date < localToday);
-                    return (
-                      <View key={task.id} style={styles.deadlineRow}>
-                        <View style={[styles.deadlineDate, overdue && styles.deadlineDateOverdue]}>
-                          <Text style={[styles.deadlineDateText, overdue && styles.deadlineDateTextOverdue]}>
-                            {task.due_date ? formatDate(task.due_date) : "—"}
-                          </Text>
-                          {overdue ? <Text style={styles.overdueLabel}>OVERDUE</Text> : null}
-                        </View>
-                        <View style={styles.deadlineCopy}>
-                          <Text numberOfLines={1} style={styles.deadlineTitle}>{task.title}</Text>
-                          <Text style={styles.deadlineStatus}>{formatStatus(task.status)}</Text>
-                        </View>
-                        <View style={styles.deadlineAccent} />
-                      </View>
-                    );
-                  })
-                ) : (
-                  <View style={styles.emptyPanel}>
-                    <Text style={styles.emptyPanelSymbol}>◇</Text>
-                    <Text style={styles.panelEmptyTitle}>Nothing due yet</Text>
-                    <Text style={styles.panelEmptyText}>Tasks with deadlines will show up here.</Text>
-                  </View>
-                )}
-              </View>
-
-              <View style={[styles.panel, styles.activityPanel]}>
-                <View style={styles.panelHeader}>
-                  <View>
-                    <Text style={styles.panelEyebrow}>WHAT’S MOVING</Text>
-                    <Text style={styles.panelTitle}>Recent activity</Text>
-                  </View>
-                  <View style={styles.panelIcon}><Text style={styles.panelIconText}>✧</Text></View>
-                </View>
-
-                {loading ? (
-                  <View style={styles.panelLoading}><ActivityIndicator color="#c1a4ff" /><Text style={styles.panelEmptyText}>Gathering recent updates…</Text></View>
-                ) : activity.length ? (
-                  activity.map((item) => <ActivityRow key={item.id} item={item} />)
-                ) : (
-                  <View style={styles.emptyPanel}>
-                    <Text style={styles.emptyPanelSymbol}>✦</Text>
-                    <Text style={styles.panelEmptyTitle}>Your first update starts here</Text>
-                    <Text style={styles.panelEmptyText}>New customer, project, task, and invoice activity will appear in this space.</Text>
-                  </View>
-                )}
-              </View>
-            </View>
-
-            <View style={styles.workflowPanel}>
-              <View style={styles.workflowHeader}>
-                <View>
-                  <Text style={styles.panelEyebrow}>A SIMPLE WAY TO GET STARTED</Text>
-                  <Text style={styles.panelTitle}>Bring your workflow together</Text>
-                </View>
-                <Text style={styles.workflowStatus}>YOUR NEXT STEPS</Text>
-              </View>
-              <View style={[styles.workflowSteps, compact && styles.workflowStepsCompact]}>
-                {[
-                  { number: "01", title: "Add a customer", description: "Keep contact details and conversations in one place.", symbol: "◎", tone: styles.metricSymbolCyan },
-                  { number: "02", title: "Start a project", description: "Connect customer work to tasks and deadlines.", symbol: "◈", tone: styles.metricSymbolViolet },
-                  { number: "03", title: "Send an invoice", description: "Track what’s due and what has been paid.", symbol: "▤", tone: styles.metricSymbolRose },
-                ].map((step) => (
-                  <View key={step.number} style={styles.workflowStep}>
-                    <View style={[styles.workflowSymbol, step.tone]}><Text style={styles.workflowSymbolText}>{step.symbol}</Text></View>
-                    <Text style={styles.workflowNumber}>{step.number}</Text>
-                    <Text style={styles.workflowStepTitle}>{step.title}</Text>
-                    <Text style={styles.workflowDescription}>{step.description}</Text>
-                    <Text style={styles.workflowComingSoon}>MODULE COMING SOON</Text>
-                  </View>
-                ))}
-              </View>
-            </View>
-
-            <Text style={styles.footerNote}>Nexora One · Your business work, connected.</Text>
-          </ScrollView>
-        </View>
+        {content}
       </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { backgroundColor: "#050713", flex: 1 },
-  shell: { flex: 1, flexDirection: "row" },
-  shellCompact: { flexDirection: "column" },
-  sidebar: {
-    backgroundColor: "rgba(8, 12, 27, 0.88)",
-    borderRightColor: "rgba(158, 183, 255, 0.13)",
-    borderRightWidth: 1,
-    paddingHorizontal: 20,
-    paddingVertical: 26,
-    width: 242,
-  },
-  brand: { alignItems: "center", alignSelf: "flex-start", flexDirection: "row", gap: 9, marginBottom: 42 },
-  brandCompact: { marginBottom: 0 },
-  brandMark: { alignItems: "center", borderColor: "rgba(181,236,255,.5)", borderRadius: 10, borderWidth: 1, height: 31, justifyContent: "center", width: 31 },
-  brandSpark: { color: "#071221", fontSize: 17, fontWeight: "800", lineHeight: 20 },
-  brandName: { color: "#f1f5ff", fontSize: 13, fontWeight: "800", letterSpacing: 2.1 },
-  brandOne: { borderColor: "rgba(182,198,255,.26)", borderRadius: 5, borderWidth: 1, color: "#a9b7ef", fontSize: 9, fontWeight: "700", letterSpacing: 1, overflow: "hidden", paddingHorizontal: 5, paddingVertical: 3 },
-  sidebarLabel: { color: "#7788b3", fontSize: 9, fontWeight: "800", letterSpacing: 1.7 },
-  sidebarIntro: { color: "#c4cce0", fontSize: 13, marginTop: 7 },
-  navigationLabel: { marginBottom: 13, marginTop: 35 },
-  navigation: { gap: 5 },
-  navItem: { alignItems: "center", borderRadius: 11, flexDirection: "row", minHeight: 43, paddingHorizontal: 11 },
-  navItemActive: { backgroundColor: "rgba(106, 137, 255, 0.14)", borderColor: "rgba(159, 190, 255, 0.18)", borderWidth: 1 },
-  navItemMuted: { opacity: 0.68 },
-  navSymbol: { color: "#7987aa", fontSize: 16, textAlign: "center", width: 25 },
-  navSymbolActive: { color: "#a9eefd" },
-  navText: { color: "#a6b0c8", flex: 1, fontSize: 13, fontWeight: "500", marginLeft: 8 },
-  navTextActive: { color: "#edf4ff", fontWeight: "700" },
-  navActiveDot: { backgroundColor: "#8de9ff", borderRadius: 4, height: 6, shadowColor: "#6ce8ff", shadowOpacity: 0.9, shadowRadius: 7, width: 6 },
-  navSoon: { color: "#7b87a2", fontSize: 8, fontWeight: "800", letterSpacing: 0.7 },
-  sidebarFooter: { backgroundColor: "rgba(29, 35, 69, 0.42)", borderColor: "rgba(170, 187, 255, 0.12)", borderRadius: 15, borderWidth: 1, marginTop: "auto", padding: 14 },
-  sidebarFooterOrb: { alignItems: "center", backgroundColor: "rgba(115, 152, 255, 0.2)", borderColor: "rgba(145, 221, 255, .3)", borderRadius: 9, borderWidth: 1, height: 27, justifyContent: "center", marginBottom: 12, width: 27 },
-  sidebarFooterSpark: { color: "#baf5ff", fontSize: 15 },
-  sidebarFooterTitle: { color: "#eef2ff", fontSize: 12, fontWeight: "700" },
-  sidebarFooterCopy: { color: "#8793b3", fontSize: 10, lineHeight: 16, marginTop: 6 },
-  mainColumn: { flex: 1, minWidth: 0 },
-  topbar: { alignItems: "center", borderBottomColor: "rgba(158, 183, 255, 0.12)", borderBottomWidth: 1, flexDirection: "row", justifyContent: "space-between", minHeight: 88, paddingHorizontal: 34 },
-  topbarCompact: { alignItems: "stretch", flexDirection: "column", gap: 13, paddingHorizontal: 18, paddingVertical: 14 },
-  topbarHeading: { gap: 4 },
-  topbarEyebrow: { color: "#8493b7", fontSize: 10, fontWeight: "800", letterSpacing: 1.7 },
-  topbarTitle: { color: "#f1f5ff", fontSize: 21, fontWeight: "700", letterSpacing: -0.3 },
-  topbarActions: { alignItems: "center", flexDirection: "row", gap: 11 },
-  workspacePicker: { alignItems: "center", backgroundColor: "rgba(19, 27, 51, 0.84)", borderColor: "rgba(162, 183, 239, 0.16)", borderRadius: 12, borderWidth: 1, flexDirection: "row", gap: 10, maxWidth: 250, minHeight: 48, paddingHorizontal: 12 },
-  workspacePickerCompact: { flex: 1, maxWidth: "100%", minWidth: 0 },
-  workspaceStatusDot: { backgroundColor: "#89ebcf", borderRadius: 5, height: 7, shadowColor: "#7affce", shadowOpacity: 0.8, shadowRadius: 7, width: 7 },
-  workspacePickerCopy: { flex: 1, minWidth: 0 },
-  workspacePickerLabel: { color: "#7e8bab", fontSize: 8, fontWeight: "800", letterSpacing: 1 },
-  workspacePickerName: { color: "#ecf2ff", fontSize: 12, fontWeight: "700", marginTop: 3 },
-  workspacePickerArrow: { color: "#a5b4d8", fontSize: 16, marginLeft: 5 },
-  signOutButton: { alignItems: "center", borderColor: "rgba(162, 183, 239, 0.18)", borderRadius: 10, borderWidth: 1, flexDirection: "row", gap: 7, minHeight: 43, paddingHorizontal: 12 },
-  signOutSymbol: { color: "#a9b7d4", fontSize: 14, transform: [{ rotate: "45deg" }] },
-  signOutText: { color: "#d8def0", fontSize: 12, fontWeight: "600" },
-  workspaceMenu: { alignSelf: "flex-end", backgroundColor: "#111832", borderColor: "rgba(167, 188, 255, 0.2)", borderRadius: 15, borderWidth: 1, marginRight: 34, marginTop: 8, maxWidth: 330, padding: 12, width: "100%", zIndex: 5 },
-  workspaceMenuLabel: { color: "#8190b4", fontSize: 9, fontWeight: "800", letterSpacing: 1.4, marginBottom: 8, paddingHorizontal: 6 },
-  workspaceOption: { alignItems: "center", borderRadius: 10, flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 9, paddingVertical: 10 },
-  workspaceOptionActive: { backgroundColor: "rgba(100, 134, 255, 0.13)" },
-  workspaceOptionCopy: { flex: 1 },
-  workspaceOptionName: { color: "#edf2ff", fontSize: 12, fontWeight: "700" },
-  workspaceOptionMeta: { color: "#8793b3", fontSize: 10, marginTop: 4 },
-  workspaceOptionStatus: { color: "#91eaff", fontSize: 8, fontWeight: "800", letterSpacing: 0.8 },
-  content: { alignSelf: "center", maxWidth: 1380, paddingBottom: 42, paddingHorizontal: 34, paddingTop: 28, width: "100%" },
-  contentCompact: { paddingBottom: 30, paddingHorizontal: 18, paddingTop: 20 },
-  welcomeCard: { borderColor: "rgba(175, 198, 255, 0.24)", borderRadius: 23, borderWidth: 1, flexDirection: "row", minHeight: 218, overflow: "hidden", paddingHorizontal: 30, paddingVertical: 25, position: "relative" },
-  welcomeGlow: { backgroundColor: "#4a53e9", borderRadius: 170, height: 260, opacity: 0.16, position: "absolute", right: "16%", top: -150, width: 310 },
-  welcomeCopy: { flex: 1, justifyContent: "center", maxWidth: 720, position: "relative", zIndex: 1 },
-  welcomeBadge: { alignItems: "center", alignSelf: "flex-start", backgroundColor: "rgba(8, 18, 38, 0.45)", borderColor: "rgba(161, 222, 255, 0.18)", borderRadius: 20, borderWidth: 1, flexDirection: "row", gap: 7, marginBottom: 14, paddingHorizontal: 10, paddingVertical: 6 },
-  welcomeBadgeDot: { backgroundColor: "#8debd9", borderRadius: 3, height: 5, width: 5 },
-  welcomeBadgeText: { color: "#b7d7ef", fontSize: 8, fontWeight: "800", letterSpacing: 1.3 },
-  welcomeTitle: { color: "#f5f7ff", fontSize: 30, fontWeight: "700", letterSpacing: -0.7, lineHeight: 37 },
-  welcomeDescription: { color: "#b2bed9", fontSize: 13, lineHeight: 21, marginTop: 8, maxWidth: 540 },
-  welcomeMeta: { alignItems: "center", flexDirection: "row", gap: 10, marginTop: 18 },
-  welcomeMetaText: { color: "#8f9dc0", fontSize: 8, fontWeight: "800", letterSpacing: 1.1 },
-  welcomeMetaDivider: { backgroundColor: "rgba(181, 206, 255, 0.3)", height: 11, width: 1 },
-  crystalArtwork: { alignItems: "center", justifyContent: "center", marginLeft: 16, position: "relative", width: 180 },
-  crystalHaloOuter: { borderColor: "rgba(165, 202, 255, 0.12)", borderRadius: 100, borderWidth: 1, height: 168, position: "absolute", transform: [{ rotate: "23deg" }], width: 168 },
-  crystalHaloInner: { borderColor: "rgba(175, 216, 255, 0.15)", borderRadius: 100, borderWidth: 1, height: 125, position: "absolute", transform: [{ rotate: "-28deg" }], width: 125 },
-  crystal: { alignItems: "center", borderColor: "rgba(220, 252, 255, .64)", borderRadius: 25, borderWidth: 1, height: 96, justifyContent: "center", overflow: "hidden", shadowColor: "#72dfff", shadowOpacity: 0.45, shadowRadius: 28, transform: [{ rotate: "45deg" }], width: 96 },
-  crystalFacet: { backgroundColor: "rgba(255,255,255,.27)", borderRightColor: "rgba(255,255,255,.3)", borderRightWidth: 1, height: "130%", left: "7%", position: "absolute", top: "-15%", transform: [{ rotate: "20deg" }], width: "42%" },
-  crystalGlint: { backgroundColor: "rgba(255,255,255,.72)", height: 1, position: "absolute", right: "-7%", top: "24%", transform: [{ rotate: "-22deg" }], width: "86%" },
-  crystalSpark: { color: "rgba(255,255,255,.9)", fontSize: 30, transform: [{ rotate: "-45deg" }] },
-  sectionHeading: { alignItems: "flex-end", flexDirection: "row", justifyContent: "space-between", marginBottom: 13, marginTop: 28 },
-  sectionEyebrow: { color: "#8493b7", fontSize: 9, fontWeight: "800", letterSpacing: 1.6 },
-  sectionTitle: { color: "#f2f5ff", fontSize: 19, fontWeight: "700", marginTop: 4 },
-  sectionHint: { color: "#8190b2", fontSize: 10, marginBottom: 2 },
-  metricGrid: { flexDirection: "row", flexWrap: "wrap", gap: 13 },
-  metricGridCompact: { gap: 10 },
-  metricCard: { backgroundColor: "rgba(12, 18, 38, .86)", borderColor: "rgba(163, 183, 235, .15)", borderRadius: 17, borderWidth: 1, flex: 1, minWidth: 180, padding: 16 },
-  metricCardCompact: { flexBasis: "48%", flexGrow: 0, minWidth: 0, padding: 13 },
+  root: { backgroundColor: "#f7f5fb", flex: 1, flexDirection: "row" },
+  sidebar: { backgroundColor: "rgba(255,255,255,0.88)", borderColor: "#ebe6f5", borderRightWidth: 1, paddingHorizontal: 19, paddingTop: 26, paddingBottom: 17, width: 246 },
+  brandRow: { alignItems: "center", flexDirection: "row", gap: 10 },
+  brandMark: { alignItems: "center", backgroundColor: "#7657d8", borderRadius: 12, height: 36, justifyContent: "center", shadowColor: "#9274e7", shadowOpacity: 0.35, shadowRadius: 12, width: 36 },
+  brandMarkText: { color: "#fff", fontSize: 17, fontWeight: "900" },
+  brandName: { color: "#252038", fontSize: 17, fontWeight: "800", letterSpacing: -0.6 },
+  brandSub: { color: "#aaa3bd", fontSize: 7, fontWeight: "800", letterSpacing: 1.5, marginTop: 2 },
+  sidebarEyebrow: { color: "#a09ab0", fontSize: 9, fontWeight: "800", letterSpacing: 1.3, marginBottom: 9, marginTop: 35 },
+  navEyebrow: { marginTop: 29 },
+  sideWorkspace: { alignItems: "center", backgroundColor: "#faf9fd", borderColor: "#eeeaf5", borderRadius: 12, borderWidth: 1, flexDirection: "row", gap: 9, padding: 11 },
+  sideWorkspaceName: { color: "#342e46", fontSize: 12, fontWeight: "700" },
+  sideWorkspaceType: { color: "#a09ab0", fontSize: 8, fontWeight: "800", letterSpacing: 0.9, marginTop: 4 },
+  workspacePip: { backgroundColor: "#9b7bef", borderColor: "#e3d9ff", borderRadius: 7, borderWidth: 2, height: 10, width: 10 },
+  workspaceChevron: { color: "#9188a3", fontSize: 14 },
+  navStack: { gap: 5 },
+  navLink: { alignItems: "center", borderRadius: 10, flexDirection: "row", gap: 12, minHeight: 42, paddingHorizontal: 11 },
+  navLinkActive: { backgroundColor: "#f1edff", borderColor: "#e7dfff", borderWidth: 1 },
+  navLinkHover: { backgroundColor: "#faf8ff" },
+  navLinkPressed: { opacity: 0.78 },
+  navSymbol: { color: "#9790a8", fontSize: 16, textAlign: "center", width: 20 },
+  navSymbolActive: { color: "#7657d8" },
+  navText: { color: "#79738a", flex: 1, fontSize: 12, fontWeight: "600" },
+  navTextActive: { color: "#5d43b6", fontWeight: "800" },
+  navDot: { backgroundColor: "#8b6fe1", borderRadius: 3, height: 6, shadowColor: "#aa91ff", shadowOpacity: 0.65, shadowRadius: 6, width: 6 },
+  navLinkMuted: { alignItems: "center", flexDirection: "row", gap: 12, minHeight: 42, opacity: 0.6, paddingHorizontal: 11 },
+  soonTag: { color: "#b2abbf", fontSize: 7, fontWeight: "800", letterSpacing: 0.5 },
+  sidebarBottom: { marginTop: "auto" },
+  sideProfile: { alignItems: "center", backgroundColor: "#faf9fd", borderColor: "#eeeaf5", borderRadius: 12, borderWidth: 1, flexDirection: "row", gap: 9, padding: 9 },
+  sideProfileName: { color: "#342e46", fontSize: 11, fontWeight: "700" },
+  sideProfileMeta: { color: "#9b94a9", fontSize: 8, fontWeight: "800", letterSpacing: 0.6, marginTop: 4 },
+  profileArrow: { color: "#9f97af", fontSize: 19 },
+  signOut: { alignItems: "center", flexDirection: "row", gap: 9, marginTop: 9, paddingHorizontal: 10, paddingVertical: 9 },
+  signOutGlyph: { color: "#8c829d", fontSize: 15 },
+  signOutText: { color: "#827b90", fontSize: 11, fontWeight: "600" },
+  main: { flex: 1, minWidth: 0 },
+  mobileHeader: { alignItems: "center", backgroundColor: "rgba(255,255,255,0.92)", borderBottomColor: "#eeeaf5", borderBottomWidth: 1, flexDirection: "row", justifyContent: "space-between", paddingHorizontal: 18, paddingVertical: 12 },
+  mobileActions: { alignItems: "center", flexDirection: "row", gap: 10 },
+  mobileSignOut: { backgroundColor: "#f3effb", borderRadius: 10, paddingHorizontal: 11, paddingVertical: 9 },
+  mobileNav: { gap: 4, paddingHorizontal: 18, paddingTop: 14 },
+  content: { alignSelf: "center", maxWidth: 1450, paddingBottom: 38, paddingHorizontal: 34, paddingTop: 28, width: "100%" },
+  contentCompact: { paddingHorizontal: 17, paddingTop: 19 },
+  topbar: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginBottom: 24 },
+  topbarCompact: { alignItems: "flex-start", flexDirection: "column", gap: 15 },
+  topbarCopy: { flex: 1 },
+  eyebrow: { color: "#8d7abb", fontSize: 9, fontWeight: "800", letterSpacing: 1.8 },
+  pageTitle: { color: "#28223a", fontSize: 25, fontWeight: "800", letterSpacing: -0.8, marginTop: 6 },
+  pageSubtitle: { color: "#9690a4", fontSize: 12, marginTop: 5 },
+  topbarActions: { alignItems: "center", flexDirection: "row", gap: 11, marginLeft: 18 },
+  topbarActionsCompact: { marginLeft: 0, width: "100%" },
+  workspaceButton: { alignItems: "center", backgroundColor: "rgba(255,255,255,0.85)", borderColor: "#eae5f3", borderRadius: 12, borderWidth: 1, flexDirection: "row", gap: 9, maxWidth: 240, minHeight: 43, paddingHorizontal: 11 },
+  workspaceButtonText: { color: "#49425c", flex: 1, fontSize: 11, fontWeight: "700" },
+  profileButton: { borderRadius: 22, padding: 2 },
+  workspaceMenu: { alignSelf: "flex-end", backgroundColor: "#fff", borderColor: "#e8e2f1", borderRadius: 14, borderWidth: 1, maxWidth: 320, padding: 10, position: "absolute", right: 32, top: 88, width: "100%", zIndex: 10, shadowColor: "#47326f", shadowOpacity: 0.12, shadowRadius: 25, elevation: 6 },
+  menuEyebrow: { color: "#a09ab0", fontSize: 8, fontWeight: "800", letterSpacing: 1.2, margin: 8 },
+  workspaceOption: { alignItems: "center", borderRadius: 10, flexDirection: "row", gap: 9, paddingHorizontal: 8, paddingVertical: 10 },
+  workspaceOptionTitle: { color: "#353044", fontSize: 11, fontWeight: "700" },
+  workspaceOptionMeta: { color: "#a19aaf", fontSize: 8, letterSpacing: 0.5, marginTop: 3 },
+  selectedCheck: { color: "#7657d8", fontSize: 15, fontWeight: "900" },
+  hero: { borderColor: "#e6def5", borderRadius: 22, borderWidth: 1, flexDirection: "row", minHeight: 245, overflow: "hidden", padding: 28, position: "relative", shadowColor: "#8970c0", shadowOffset: { width: 0, height: 15 }, shadowOpacity: 0.11, shadowRadius: 26 },
+  heroCompact: { minHeight: 260, padding: 20 },
+  heroAura: { backgroundColor: "rgba(171,143,255,0.17)", borderRadius: 90, height: 180, position: "absolute", right: 104, top: 25, width: 180 },
+  heroAuraSmall: { backgroundColor: "rgba(255,255,255,0.55)", borderRadius: 60, height: 120, position: "absolute", right: 174, top: 88, width: 120 },
+  heroContent: { flex: 1, maxWidth: 700, zIndex: 1 },
+  heroBadge: { alignItems: "center", backgroundColor: "rgba(255,255,255,0.72)", borderColor: "rgba(151,128,213,0.18)", borderRadius: 30, borderWidth: 1, flexDirection: "row", gap: 7, paddingHorizontal: 10, paddingVertical: 6, alignSelf: "flex-start" },
+  badgeDot: { backgroundColor: "#7f60d5", borderRadius: 4, height: 6, width: 6 },
+  heroBadgeText: { color: "#8171a5", fontSize: 8, fontWeight: "800", letterSpacing: 1 },
+  heroTitle: { color: "#30263f", fontSize: 29, fontWeight: "800", letterSpacing: -1.1, lineHeight: 35, marginTop: 17 },
+  heroCopy: { color: "#766e86", fontSize: 12, lineHeight: 19, marginTop: 8, maxWidth: 480 },
+  heroActions: { alignItems: "center", flexDirection: "row", flexWrap: "wrap", gap: 9, marginTop: 17 },
+  primaryAction: { backgroundColor: "#7657d8", borderRadius: 10, elevation: 2, paddingHorizontal: 14, paddingVertical: 11, shadowColor: "#7758cf", shadowOpacity: 0.2, shadowRadius: 10 },
+  primaryActionText: { color: "#fff", fontSize: 11, fontWeight: "800" },
+  secondaryAction: { backgroundColor: "rgba(255,255,255,0.6)", borderColor: "rgba(128,99,191,0.2)", borderRadius: 10, borderWidth: 1, paddingHorizontal: 13, paddingVertical: 10 },
+  secondaryActionText: { color: "#67549a", fontSize: 11, fontWeight: "700" },
+  heroArt: { alignItems: "center", height: 192, justifyContent: "center", marginLeft: 20, position: "relative", width: 250 },
+  heroOrbBack: { backgroundColor: "rgba(126,98,211,0.12)", borderColor: "rgba(163,144,220,0.25)", borderRadius: 86, borderWidth: 1, height: 172, position: "absolute", transform: [{ rotate: "28deg" }], width: 172 },
+  heroOrb: { alignItems: "center", borderColor: "rgba(255,255,255,0.78)", borderRadius: 59, borderWidth: 1, height: 118, justifyContent: "center", overflow: "hidden", shadowColor: "#8062cb", shadowOpacity: 0.32, shadowRadius: 32, width: 118 },
+  heroSparkle: { color: "#775bc3", fontSize: 34, textShadowColor: "rgba(255,255,255,0.9)", textShadowRadius: 12 },
+  heroGlassTag: { backgroundColor: "rgba(255,255,255,0.72)", borderColor: "rgba(255,255,255,0.92)", borderRadius: 13, borderWidth: 1, bottom: 0, paddingHorizontal: 12, paddingVertical: 8, position: "absolute", right: 0, shadowColor: "#55447a", shadowOpacity: 0.1, shadowRadius: 14 },
+  heroGlassTagLabel: { color: "#9b91b0", fontSize: 7, fontWeight: "800", letterSpacing: 0.9 },
+  heroGlassTagValue: { color: "#493d65", fontSize: 12, fontWeight: "800", marginTop: 3 },
+  metricsGrid: { flexDirection: "row", flexWrap: "wrap", gap: 13, marginTop: 18 },
+  card: { backgroundColor: "rgba(255,255,255,0.91)", borderColor: "#eeeaf5", borderRadius: 17, borderWidth: 1, shadowColor: "#7b699c", shadowOffset: { width: 0, height: 7 }, shadowOpacity: 0.06, shadowRadius: 19, elevation: 1 },
+  metricCard: { flex: 1, minWidth: 180, padding: 17 },
   metricTop: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
-  metricSymbolBox: { alignItems: "center", borderRadius: 10, borderWidth: 1, height: 34, justifyContent: "center", width: 34 },
-  metricSymbolCyan: { backgroundColor: "rgba(88, 217, 255, .11)", borderColor: "rgba(88, 217, 255, .24)" },
-  metricSymbolViolet: { backgroundColor: "rgba(180, 132, 255, .12)", borderColor: "rgba(180, 132, 255, .25)" },
-  metricSymbolRose: { backgroundColor: "rgba(255, 153, 200, .1)", borderColor: "rgba(255, 153, 200, .23)" },
-  metricSymbolBlue: { backgroundColor: "rgba(115, 159, 255, .11)", borderColor: "rgba(115, 159, 255, .25)" },
-  metricSymbol: { color: "#cfeeff", fontSize: 15 },
-  metricLive: { alignItems: "center", flexDirection: "row", gap: 5 },
-  metricLiveDot: { backgroundColor: "#75e4c2", borderRadius: 3, height: 5, width: 5 },
-  metricLiveText: { color: "#7888aa", fontSize: 8, fontWeight: "800", letterSpacing: 1 },
-  metricValue: { color: "#f5f7ff", fontSize: 30, fontWeight: "700", letterSpacing: -0.8, marginTop: 20 },
-  metricLabel: { color: "#dfe6f8", fontSize: 12, fontWeight: "700", marginTop: 1 },
-  metricDetail: { color: "#8290ad", fontSize: 10, lineHeight: 15, marginTop: 8 },
-  panelGrid: { flexDirection: "row", gap: 14, marginTop: 18 },
-  panelGridCompact: { flexDirection: "column" },
-  panel: { backgroundColor: "rgba(12, 18, 38, .84)", borderColor: "rgba(163, 183, 235, .14)", borderRadius: 18, borderWidth: 1, flex: 1, minHeight: 272, padding: 18 },
-  deadlinePanel: { flex: 1.08 },
-  activityPanel: { flex: 1 },
-  panelHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginBottom: 14 },
-  panelEyebrow: { color: "#8594b7", fontSize: 8, fontWeight: "800", letterSpacing: 1.5 },
-  panelTitle: { color: "#f1f4ff", fontSize: 16, fontWeight: "700", marginTop: 4 },
-  panelIcon: { alignItems: "center", backgroundColor: "rgba(113, 138, 208, .1)", borderColor: "rgba(162, 183, 239, .14)", borderRadius: 9, borderWidth: 1, height: 31, justifyContent: "center", width: 31 },
-  panelIconText: { color: "#9fe9fb", fontSize: 16 },
-  panelLoading: { alignItems: "center", flex: 1, gap: 9, justifyContent: "center" },
-  panelEmptyText: { color: "#8490ab", fontSize: 11, lineHeight: 17, textAlign: "center" },
-  deadlineRow: { alignItems: "center", borderBottomColor: "rgba(151, 172, 222, .1)", borderBottomWidth: 1, flexDirection: "row", gap: 12, minHeight: 57, paddingVertical: 8 },
-  deadlineDate: { alignItems: "center", backgroundColor: "rgba(94, 132, 255, .1)", borderColor: "rgba(135, 160, 255, .16)", borderRadius: 9, borderWidth: 1, minWidth: 54, paddingHorizontal: 7, paddingVertical: 6 },
-  deadlineDateOverdue: { backgroundColor: "rgba(248, 113, 113, .11)", borderColor: "rgba(248, 113, 113, .24)" },
-  deadlineDateText: { color: "#bfcae4", fontSize: 10, fontWeight: "700" },
-  deadlineDateTextOverdue: { color: "#ffb6b6" },
-  overdueLabel: { color: "#ff9e9e", fontSize: 6, fontWeight: "800", letterSpacing: 0.7, marginTop: 3 },
-  deadlineCopy: { flex: 1, minWidth: 0 },
-  deadlineTitle: { color: "#e5eafa", fontSize: 11, fontWeight: "600" },
-  deadlineStatus: { color: "#8190ad", fontSize: 9, marginTop: 4, textTransform: "capitalize" },
-  deadlineAccent: { backgroundColor: "#9d8aff", borderRadius: 2, height: 4, width: 4 },
-  emptyPanel: { alignItems: "center", flex: 1, justifyContent: "center", paddingHorizontal: 18, paddingVertical: 27 },
-  emptyPanelSymbol: { color: "#8bdff3", fontSize: 23, marginBottom: 10 },
-  panelEmptyTitle: { color: "#dfe7fa", fontSize: 12, fontWeight: "700", marginBottom: 5, textAlign: "center" },
-  activityRow: { alignItems: "center", borderBottomColor: "rgba(151, 172, 222, .1)", borderBottomWidth: 1, flexDirection: "row", gap: 10, minHeight: 49, paddingVertical: 7 },
-  activitySymbolBox: { alignItems: "center", borderRadius: 8, borderWidth: 1, height: 27, justifyContent: "center", width: 27 },
-  activitySymbol: { color: "#cfeeff", fontSize: 12 },
-  activityCopy: { flex: 1, minWidth: 0 },
-  activityTitle: { color: "#e8edfb", fontSize: 10, fontWeight: "600" },
-  activityDetail: { color: "#8792ac", fontSize: 9, marginTop: 3, textTransform: "capitalize" },
-  activityDate: { color: "#7e8ba7", fontSize: 8 },
-  workflowPanel: { backgroundColor: "rgba(12, 18, 38, .8)", borderColor: "rgba(163, 183, 235, .14)", borderRadius: 18, borderWidth: 1, marginTop: 18, padding: 18 },
-  workflowHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginBottom: 15 },
-  workflowStatus: { color: "#8fdcf7", fontSize: 8, fontWeight: "800", letterSpacing: 1.1 },
-  workflowSteps: { flexDirection: "row", gap: 11 },
-  workflowStepsCompact: { flexDirection: "column" },
-  workflowStep: { backgroundColor: "rgba(21, 29, 55, .62)", borderColor: "rgba(160, 180, 231, .12)", borderRadius: 14, borderWidth: 1, flex: 1, padding: 14 },
-  workflowSymbol: { alignItems: "center", borderRadius: 9, borderWidth: 1, height: 32, justifyContent: "center", marginBottom: 10, width: 32 },
-  workflowSymbolText: { color: "#cdefff", fontSize: 15 },
-  workflowNumber: { color: "#7180a1", fontSize: 8, fontWeight: "800", letterSpacing: 1 },
-  workflowStepTitle: { color: "#e8edf9", fontSize: 12, fontWeight: "700", marginTop: 6 },
-  workflowDescription: { color: "#8b97b1", fontSize: 10, lineHeight: 16, marginTop: 6, minHeight: 32 },
-  workflowComingSoon: { color: "#7787a9", fontSize: 7, fontWeight: "800", letterSpacing: 0.8, marginTop: 12 },
-  footerNote: { color: "#62708e", fontSize: 9, marginTop: 20, textAlign: "center" },
-  errorBanner: { backgroundColor: "rgba(255, 146, 146, .08)", borderColor: "rgba(255, 155, 155, .22)", borderRadius: 13, borderWidth: 1, marginTop: 14, padding: 13 },
-  errorTitle: { color: "#ffc2c2", fontSize: 12, fontWeight: "700" },
-  errorText: { color: "#d2a2ae", fontSize: 10, marginTop: 4 },
+  metricIcon: { alignItems: "center", borderRadius: 10, borderWidth: 1, height: 34, justifyContent: "center", width: 34 },
+  metricIconText: { fontSize: 15, fontWeight: "800" },
+  metricMore: { color: "#c0b8d0", fontSize: 15 },
+  metricLabel: { color: "#938ca1", fontSize: 10, fontWeight: "700", marginTop: 14 },
+  metricValue: { color: "#302a3e", fontSize: 23, fontWeight: "800", letterSpacing: -0.8, marginTop: 4 },
+  metricDetail: { color: "#aaa4b2", fontSize: 9, marginTop: 4 },
+  mainGrid: { flexDirection: "row", flexWrap: "wrap", gap: 15, marginTop: 15 },
+  chartWrap: { flex: 2.2, minWidth: 310 },
+  chartCard: { backgroundColor: "rgba(255,255,255,0.94)", borderColor: "#ece7f4", borderRadius: 18, borderWidth: 1, minHeight: 286, overflow: "hidden", padding: 20, shadowColor: "#7b699c", shadowOpacity: 0.055, shadowRadius: 18 },
+  chartHeader: { alignItems: "flex-start", flexDirection: "row", justifyContent: "space-between" },
+  cardEyebrow: { color: "#a29aae", fontSize: 8, fontWeight: "800", letterSpacing: 1.25 },
+  chartTitle: { color: "#302a3e", fontSize: 22, fontWeight: "800", letterSpacing: -0.7, marginTop: 5 },
+  chartSubtitle: { color: "#aaa4b2", fontSize: 9, marginTop: 4 },
+  periodSwitch: { backgroundColor: "#f7f5fb", borderRadius: 9, flexDirection: "row", padding: 3 },
+  periodButton: { borderRadius: 7, minWidth: 34, paddingHorizontal: 8, paddingVertical: 7 },
+  periodButtonActive: { backgroundColor: "#fff", shadowColor: "#6e5a97", shadowOpacity: 0.12, shadowRadius: 7, elevation: 1 },
+  periodText: { color: "#a49db1", fontSize: 8, fontWeight: "800", textAlign: "center" },
+  periodTextActive: { color: "#7155c7" },
+  chartArea: { alignItems: "flex-end", borderBottomColor: "#eeeaf5", borderBottomWidth: 1, flexDirection: "row", height: 174, justifyContent: "space-around", marginTop: 13, paddingBottom: 4 },
+  chartColumn: { alignItems: "center", flex: 1, height: "100%", justifyContent: "flex-end", maxWidth: 54 },
+  chartBarArea: { alignItems: "center", flex: 1, justifyContent: "flex-end", width: "100%" },
+  chartTrack: { alignItems: "center", backgroundColor: "#faf9fd", borderRadius: 9, height: 130, justifyContent: "flex-end", overflow: "hidden", width: "54%" },
+  chartTooltip: { backgroundColor: "#3d315b", borderRadius: 6, color: "#fff", fontSize: 8, fontWeight: "700", marginBottom: 5, overflow: "hidden", paddingHorizontal: 5, paddingVertical: 4 },
+  chartLabel: { color: "#aaa4b2", fontSize: 8, marginTop: 7 },
+  chartLabelActive: { color: "#7155c7", fontWeight: "800" },
+  chartFoot: { alignItems: "center", flexDirection: "row", gap: 6, justifyContent: "space-between", marginTop: 10 },
+  chartFootText: { color: "#aaa4b2", fontSize: 7, fontWeight: "700", letterSpacing: 0.45 },
+  chartLegendDot: { backgroundColor: "#9b7bea", borderRadius: 4, height: 7, marginLeft: "auto", width: 7 },
+  insightCard: { flex: 1, minWidth: 230, padding: 20 },
+  insightHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between" },
+  insightTitle: { color: "#332c43", fontSize: 15, fontWeight: "800", marginTop: 6 },
+  insightIcon: { alignItems: "center", backgroundColor: "#f0eaff", borderRadius: 12, height: 38, justifyContent: "center", width: 38 },
+  insightIconText: { color: "#8062d0", fontSize: 17 },
+  insightValue: { color: "#382c55", fontSize: 42, fontWeight: "800", letterSpacing: -2, marginTop: 22 },
+  insightCopy: { color: "#9a93a8", fontSize: 10, lineHeight: 16, marginTop: 3 },
+  inlineAction: { alignSelf: "flex-start", marginTop: 15 },
+  inlineActionText: { color: "#7458ca", fontSize: 10, fontWeight: "800" },
+  insightDivider: { backgroundColor: "#f0edf5", height: 1, marginTop: 19 },
+  insightFoot: { color: "#aaa4b2", fontSize: 9, lineHeight: 15, marginTop: 11 },
+  lowerGrid: { flexDirection: "row", flexWrap: "wrap", gap: 15, marginTop: 15 },
+  listCard: { flex: 1, minWidth: 300, padding: 19 },
+  listHeader: { alignItems: "center", flexDirection: "row", justifyContent: "space-between", marginBottom: 12 },
+  listTitle: { color: "#352f44", fontSize: 15, fontWeight: "800", marginTop: 6 },
+  viewAll: { color: "#795dc9", fontSize: 9, fontWeight: "800" },
+  customerRow: { alignItems: "center", borderBottomColor: "#f2eff6", borderBottomWidth: 1, flexDirection: "row", gap: 10, minHeight: 55 },
+  customerIcon: { alignItems: "center", backgroundColor: "#f2edff", borderRadius: 10, height: 34, justifyContent: "center", width: 34 },
+  customerIconText: { color: "#7657d8", fontSize: 10, fontWeight: "800" },
+  customerCopy: { flex: 1, minWidth: 0 },
+  customerName: { color: "#413a52", fontSize: 10, fontWeight: "700" },
+  customerEmail: { color: "#a49dad", fontSize: 8, marginTop: 3 },
+  customerDate: { color: "#b0aaba", fontSize: 8 },
+  listFooter: { alignSelf: "flex-start", marginTop: 13 },
+  memberRow: { alignItems: "center", borderBottomColor: "#f2eff6", borderBottomWidth: 1, flexDirection: "row", gap: 10, minHeight: 55 },
+  memberCopy: { flex: 1, minWidth: 0 },
+  rolePill: { backgroundColor: "#f6f3fc", borderRadius: 8, color: "#8f81ae", fontSize: 7, fontWeight: "800", overflow: "hidden", paddingHorizontal: 7, paddingVertical: 5 },
+  avatarFallback: { alignItems: "center", backgroundColor: "#eee8ff", borderColor: "#e2d9fa", borderWidth: 1, justifyContent: "center" },
+  avatarInitial: { color: "#7657d8", fontSize: 12, fontWeight: "800" },
+  emptyText: { color: "#aaa4b2", fontSize: 10, lineHeight: 16, paddingVertical: 19 },
+  loadingRoot: { alignItems: "center", backgroundColor: "#f7f5fb", flex: 1, gap: 12, justifyContent: "center" },
+  loadingCard: { alignItems: "center", backgroundColor: "#fff", borderColor: "#eeeaf5", borderRadius: 16, borderWidth: 1, flexDirection: "row", gap: 9, justifyContent: "center", minHeight: 285, padding: 18 },
+  loadingText: { color: "#8b8497", fontSize: 11 },
+  errorBanner: { backgroundColor: "#fff7f8", borderColor: "#f5dade", borderRadius: 12, borderWidth: 1, marginBottom: 14, padding: 12 },
+  errorTitle: { color: "#9f4661", fontSize: 11, fontWeight: "800" },
+  errorText: { color: "#936e7a", fontSize: 10, marginTop: 4 },
+  footerNote: { color: "#b5afbd", fontSize: 8, marginTop: 22, textAlign: "center" },
 });
-
-
-const metricToneStyles = {
-  cyan: styles.metricSymbolCyan,
-  violet: styles.metricSymbolViolet,
-  rose: styles.metricSymbolRose,
-  blue: styles.metricSymbolBlue,
-} as const;

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { getSupabaseClient } from "@/lib/supabase";
+import { getPendingWorkspaceInvitation } from "@/lib/workspaces";
 
 type OtpType = "signup" | "invite" | "magiclink" | "recovery" | "email_change" | "email";
 
@@ -35,7 +36,10 @@ export default function AuthCallbackScreen() {
 
         if (!cancelled) {
           setMessage("Verified. Opening Nexora One...");
-          router.replace(params.type === "recovery" ? "/auth/update-password" : "/");
+          const pendingInvitation = params.type === "recovery" ? null : await getPendingWorkspaceInvitation();
+          if (params.type === "recovery") router.replace("/auth/update-password");
+          else if (pendingInvitation) router.replace({ pathname: "/auth/accept-invitation" as any, params: { token: pendingInvitation } } as any);
+          else router.replace("/");
         }
       } catch (error) {
         if (!cancelled) setMessage(error instanceof Error ? error.message : "Unable to verify this link.");

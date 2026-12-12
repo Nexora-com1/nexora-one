@@ -11,6 +11,8 @@ export type WorkspaceSummary = {
   currency: string;
   country: string;
   timezone: string;
+  workspaceType: "small_retail" | "organization";
+  memberLabel: string;
   businessEmail: string | null;
   logoUrl: string | null;
   role: WorkspaceRole;
@@ -21,6 +23,7 @@ export type WorkspaceMember = {
   fullName: string | null;
   avatarUrl: string | null;
   role: WorkspaceRole;
+  jobTitle: string;
   joinedAt: string;
 };
 
@@ -30,7 +33,19 @@ export type WorkspaceInvitation = {
   expiresAt: string;
 };
 
+export type WorkspaceInvitationRecord = {
+  id: string;
+  email: string;
+  role: Exclude<WorkspaceRole, "owner">;
+  jobTitle: string;
+  expiresAt: string;
+  acceptedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+};
+
 const ACTIVE_WORKSPACE_STORAGE_KEY = "nexora-active-workspace-id";
+const PENDING_INVITATION_STORAGE_KEY = "nexora-pending-workspace-invitation";
 
 function asOne<T>(value: T | T[] | null): T | null {
   if (Array.isArray(value)) return value[0] ?? null;
@@ -49,7 +64,7 @@ export async function getCurrentUserWorkspaces(): Promise<WorkspaceSummary[]> {
   const user = await getCurrentUser();
   const { data, error } = await supabase
     .from("business_memberships")
-    .select("business_id, role, businesses!inner(id, name, slug, currency, country, timezone, business_email, logo_url)")
+    .select("business_id, role, businesses!inner(id, name, slug, currency, country, timezone, workspace_type, member_label, business_email, logo_url)")
     .eq("user_id", user.id)
     .order("joined_at", { ascending: true });
 
@@ -65,6 +80,8 @@ export async function getCurrentUserWorkspaces(): Promise<WorkspaceSummary[]> {
       currency: String(business.currency ?? "USD").trim(),
       country: String(business.country ?? "US").trim(),
       timezone: business.timezone ?? "UTC",
+      workspaceType: business.workspace_type === "small_retail" ? "small_retail" : "organization",
+      memberLabel: business.member_label ?? "team member",
       businessEmail: business.business_email ?? null,
       logoUrl: business.logo_url ?? null,
       role: row.role as WorkspaceRole,
@@ -79,6 +96,8 @@ export async function createWorkspace(input: {
   timezone?: string;
   businessEmail?: string | null;
   logoUrl?: string | null;
+  workspaceType?: "small_retail" | "organization";
+  memberLabel?: string;
 }): Promise<WorkspaceSummary> {
   const name = input.name.trim();
   if (name.length < 2 || name.length > 120) {
@@ -98,12 +117,14 @@ export async function createWorkspace(input: {
   }
 
   const supabase = getSupabaseClient();
-  const { data, error } = await supabase.rpc("create_business_with_settings", {
+  const { data, error } = await supabase.rpc("create_business_with_settings_v3", {
     p_name: name,
     p_currency: currency,
     p_country: country,
     p_timezone: timezone,
     p_business_email: businessEmail,
+    p_workspace_type: input.workspaceType ?? "organization",
+    p_member_label: input.memberLabel?.trim() || "team member",
   });
   if (error) throw new Error(error.message);
 
@@ -119,7 +140,7 @@ export async function createWorkspace(input: {
 
 export async function updateWorkspace(
   workspaceId: string,
-  updates: Partial<Pick<WorkspaceSummary, "name" | "currency" | "country" | "timezone" | "businessEmail" | "logoUrl">>,
+  updates: Partial<Pick<WorkspaceSummary, "name" | "currency" | "country" | "timezone" | "businessEmail" | "logoUrl" | "memberLabel">>,
 ): Promise<void> {
   const payload: TablesUpdate<"businesses"> = {};
   if (updates.name !== undefined) payload.name = updates.name.trim();
@@ -128,6 +149,7 @@ export async function updateWorkspace(
   if (updates.timezone !== undefined) payload.timezone = updates.timezone.trim();
   if (updates.businessEmail !== undefined) payload.business_email = updates.businessEmail?.trim() || null;
   if (updates.logoUrl !== undefined) payload.logo_url = updates.logoUrl;
+  if (updates.memberLabel !== undefined) payload.member_label = updates.memberLabel.trim();
 
   if (!Object.keys(payload).length) return;
   const { error } = await getSupabaseClient().from("businesses").update(payload).eq("id", workspaceId);
@@ -138,7 +160,7 @@ export async function getWorkspaceMembers(workspaceId: string): Promise<Workspac
   const supabase = getSupabaseClient();
   const { data: memberships, error } = await supabase
     .from("business_memberships")
-    .select("user_id, role, joined_at")
+    .select("user_id, role, job_title, joined_at")
     .eq("business_id", workspaceId)
     .order("joined_at", { ascending: true });
   if (error) throw new Error(error.message);
@@ -160,6 +182,7 @@ export async function getWorkspaceMembers(workspaceId: string): Promise<Workspac
       fullName: profile?.full_name ?? null,
       avatarUrl: profile?.avatar_url ?? null,
       role: membership.role as WorkspaceRole,
+      jobTitle: membership.job_title ?? membership.role,
       joinedAt: membership.joined_at,
     };
   });
@@ -169,16 +192,18 @@ export async function createWorkspaceInvitation(input: {
   workspaceId: string;
   email: string;
   role: Exclude<WorkspaceRole, "owner">;
+  jobTitle: string;
 }): Promise<WorkspaceInvitation> {
   const email = input.email.trim().toLowerCase();
   if (!email || email.length > 254 || !email.includes("@")) {
     throw new Error("Enter a valid email address.");
   }
 
-  const { data, error } = await getSupabaseClient().rpc("create_business_invitation_v2", {
+  const { data, error } = await getSupabaseClient().rpc("create_business_invitation_v3", {
     p_business_id: input.workspaceId,
     p_email: email,
     p_role: input.role,
+    p_job_title: input.jobTitle.trim(),
   });
   if (error) throw new Error(error.message);
 
@@ -218,4 +243,57 @@ export async function getActiveWorkspaceId(): Promise<string | null> {
   if (fallbackId) await AsyncStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, fallbackId);
   else await AsyncStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
   return fallbackId;
+}
+
+export async function getWorkspaceInvitations(workspaceId: string): Promise<WorkspaceInvitationRecord[]> {
+  const { data, error } = await getSupabaseClient()
+    .from("business_invitations")
+    .select("id, email, role, job_title, expires_at, accepted_at, revoked_at, created_at")
+    .eq("business_id", workspaceId)
+    .order("created_at", { ascending: false });
+  if (error) throw new Error(error.message);
+  return (data ?? []).map((item: any) => ({
+    id: item.id,
+    email: item.email,
+    role: item.role as Exclude<WorkspaceRole, "owner">,
+    jobTitle: item.job_title ?? item.role,
+    expiresAt: item.expires_at,
+    acceptedAt: item.accepted_at,
+    revokedAt: item.revoked_at,
+    createdAt: item.created_at,
+  }));
+}
+
+export async function revokeWorkspaceInvitation(invitationId: string): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("revoke_business_invitation", { p_invitation_id: invitationId });
+  if (error) throw new Error(error.message);
+}
+
+export async function updateWorkspaceMemberJobTitle(workspaceId: string, memberId: string, jobTitle: string): Promise<void> {
+  const { error } = await getSupabaseClient().rpc("set_business_member_job_title", {
+    p_business_id: workspaceId,
+    p_member_id: memberId,
+    p_job_title: jobTitle.trim(),
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function getProfileAvatarDisplayUrl(path: string | null): Promise<string | null> {
+  if (!path) return null;
+  if (path.startsWith("https://") || path.startsWith("http://")) return path;
+  const { data, error } = await getSupabaseClient().storage.from("avatars").createSignedUrl(path, 60 * 60);
+  if (error) return null;
+  return data.signedUrl;
+}
+
+export async function savePendingWorkspaceInvitation(token: string): Promise<void> {
+  await AsyncStorage.setItem(PENDING_INVITATION_STORAGE_KEY, token);
+}
+
+export async function getPendingWorkspaceInvitation(): Promise<string | null> {
+  return AsyncStorage.getItem(PENDING_INVITATION_STORAGE_KEY);
+}
+
+export async function clearPendingWorkspaceInvitation(): Promise<void> {
+  await AsyncStorage.removeItem(PENDING_INVITATION_STORAGE_KEY);
 }

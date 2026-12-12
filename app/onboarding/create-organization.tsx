@@ -52,6 +52,8 @@ export default function CreateOrganizationScreen() {
   const [email, setEmail] = useState("");
   const [country, setCountry] = useState("US");
   const [timeZone, setTimeZone] = useState("UTC");
+  const [workspaceType, setWorkspaceType] = useState<"small_retail" | "organization">("organization");
+  const [memberLabel, setMemberLabel] = useState("team member");
   const [loading, setLoading] = useState(false);
   const [checkingWorkspace, setCheckingWorkspace] = useState(true);
   const [error, setError] = useState("");
@@ -104,6 +106,8 @@ export default function CreateOrganizationScreen() {
         country: country.trim().toUpperCase(),
         timeZone: timeZone.trim(),
         businessEmail: email.trim() || undefined,
+        workspaceType,
+        memberLabel,
       });
 
       router.replace("/");
@@ -166,6 +170,33 @@ export default function CreateOrganizationScreen() {
               Add a few details so Nexora One can organize your business the right way.
             </Text>
 
+            <View style={styles.typeSection}>
+              <Text style={styles.typeLabel}>Choose your workspace</Text>
+              <Text style={styles.typeHint}>Nexora One will tailor your dashboard and tools to fit.</Text>
+              <View style={[styles.typeGrid, compact && styles.typeGridCompact]}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: workspaceType === "small_retail" }}
+                  onPress={() => setWorkspaceType("small_retail")}
+                  style={[styles.typeCard, workspaceType === "small_retail" && styles.typeCardSelected]}
+                >
+                  <Text style={styles.typeIcon}>▣</Text>
+                  <Text style={styles.typeTitle}>Small retail</Text>
+                  <Text style={styles.typeDescription}>Products, live stock, and quick checkout.</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: workspaceType === "organization" }}
+                  onPress={() => setWorkspaceType("organization")}
+                  style={[styles.typeCard, workspaceType === "organization" && styles.typeCardSelected]}
+                >
+                  <Text style={styles.typeIcon}>◈</Text>
+                  <Text style={styles.typeTitle}>Organization</Text>
+                  <Text style={styles.typeDescription}>Customers, projects, team work, and invoices.</Text>
+                </Pressable>
+              </View>
+            </View>
+
             <SetupField
               label="Business name"
               hint="The name your team will see across Nexora One."
@@ -177,7 +208,7 @@ export default function CreateOrganizationScreen() {
             />
             <SetupField
               label="Default currency"
-              hint="Used for invoices and project budgets. Enter a 3-letter code, like USD or NGN."
+              hint={workspaceType === "small_retail" ? "Used for product prices and sales. Enter a 3-letter code, like USD or NGN." : "Used for invoices and project budgets. Enter a 3-letter code, like USD or NGN."}
               value={currency}
               onChangeText={setCurrency}
               placeholder="USD"
@@ -212,6 +243,17 @@ export default function CreateOrganizationScreen() {
               autoCapitalize="none"
               keyboardType="email-address"
               maxLength={254}
+            />
+
+            <SetupField
+              label="What should we call your team?"
+              hint="Choose the name shown for people in your workspace. Their job titles and access levels stay separate."
+              optional
+              value={memberLabel}
+              onChangeText={setMemberLabel}
+              placeholder="team member"
+              autoCapitalize="words"
+              maxLength={40}
             />
 
             {error ? (
@@ -249,6 +291,16 @@ export default function CreateOrganizationScreen() {
 }
 
 const styles = StyleSheet.create({
+  typeSection: { marginBottom: 20 },
+  typeLabel: { color: "#edf1ff", fontSize: 13, fontWeight: "700", marginBottom: 4 },
+  typeHint: { color: "#919db9", fontSize: 12, lineHeight: 18, marginBottom: 10 },
+  typeGrid: { flexDirection: "row", gap: 10 },
+  typeGridCompact: { flexDirection: "column" },
+  typeCard: { backgroundColor: "rgba(5, 9, 22, 0.55)", borderColor: "rgba(159,178,227,0.19)", borderRadius: 14, borderWidth: 1, flex: 1, minHeight: 120, padding: 14 },
+  typeCardSelected: { backgroundColor: "rgba(127,103,225,0.15)", borderColor: "rgba(178,161,255,0.72)" },
+  typeIcon: { color: "#c9baff", fontSize: 19, marginBottom: 7 },
+  typeTitle: { color: "#f5f7ff", fontSize: 13, fontWeight: "700" },
+  typeDescription: { color: "#aab5cf", fontSize: 11, lineHeight: 16, marginTop: 5 },
   root: { backgroundColor: "#050713", flex: 1 },
   checkingRoot: { alignItems: "center", justifyContent: "center" },
   checkingState: { alignItems: "center", gap: 8, padding: 24 },

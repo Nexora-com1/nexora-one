@@ -1,4 +1,4 @@
-import { Link, useRouter } from "expo-router";
+import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import { LinearGradient } from "expo-linear-gradient";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -15,10 +15,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
 import { signInWithEmail } from "@/lib/auth";
+import { getPendingWorkspaceInvitation } from "@/lib/workspaces";
 import { AuthBackdrop, EyeIcon, LockIcon, MailIcon, NexoraBrand, useMotionEnabled } from "@/components/auth/AuthVisuals";
 
 export default function SignInScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ inviteToken?: string }>();
   const passwordInput = useRef<TextInput>(null);
   const entrance = useRef(new Animated.Value(0)).current;
   const motionEnabled = useMotionEnabled();
@@ -59,7 +61,9 @@ export default function SignInScreen() {
 
     try {
       await signInWithEmail({ email: email.trim(), password });
-      router.replace("/");
+      const inviteToken = params.inviteToken || await getPendingWorkspaceInvitation();
+      if (inviteToken) router.replace({ pathname: "/auth/accept-invitation" as any, params: { token: inviteToken } } as any);
+      else router.replace("/");
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "Unable to sign in.");
     } finally {
