@@ -57,8 +57,8 @@ export default function ProductsScreen() {
     setSaving(true);
     try{
       const {error:rpcError}=await getSupabaseClient().rpc("create_retail_product",{
-        p_business_id:workspace.id,p_name:name.trim(),p_sku:sku.trim()||null,p_category:category.trim()||"General",
-        p_description:null,p_unit_price:unitPrice,p_cost_price:costPrice,p_stock_on_hand:openingStock,p_reorder_level:reorderLevel,p_track_stock:true,
+        p_business_id:workspace.id,p_name:name.trim(),p_sku:sku.trim(),p_category:category.trim()||"General",
+        p_description:"",p_unit_price:unitPrice,p_cost_price:costPrice,p_stock_on_hand:openingStock,p_reorder_level:reorderLevel,p_track_stock:true,
       });
       if(rpcError)throw new Error(rpcError.message);
       setName("");setSku("");setCategory("General");setPrice("");setCost("");setStock("");setReorder("");

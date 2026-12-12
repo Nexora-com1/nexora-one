@@ -122,7 +122,7 @@ export async function createWorkspace(input: {
     p_currency: currency,
     p_country: country,
     p_timezone: timezone,
-    p_business_email: businessEmail,
+    p_business_email: businessEmail ?? "",
     p_workspace_type: input.workspaceType ?? "organization",
     p_member_label: input.memberLabel?.trim() || "team member",
   });
