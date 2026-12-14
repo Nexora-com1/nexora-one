@@ -234,8 +234,10 @@ export default function DashboardScreen() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const loadSequence = useRef(0);
 
   const loadWorkspace = useCallback(async (selectedWorkspace: OrganizationSummary, range: 7 | 30 | 90) => {
+    const sequence = ++loadSequence.current;
     const supabase = getSupabaseClient();
     const [analyticsResult, customersResult, memberRows, user] = await Promise.all([
       supabase.rpc("get_business_dashboard_analytics", { p_business_id: selectedWorkspace.id, p_days: range }),
@@ -243,6 +245,7 @@ export default function DashboardScreen() {
       getWorkspaceMembers(selectedWorkspace.id),
       getCurrentUser(),
     ]);
+    if (!user) throw new Error("Your session has expired. Please sign in again.");
     if (analyticsResult.error) throw new Error(analyticsResult.error.message);
     if (customersResult.error) throw new Error(customersResult.error.message);
     const { data: profile, error: profileError } = await supabase.from("profiles").select("full_name, avatar_url").eq("id", user.id).maybeSingle();
@@ -252,6 +255,7 @@ export default function DashboardScreen() {
       avatarUrl: await getProfileAvatarDisplayUrl(member.avatarUrl),
     })));
     const signedProfile = await getProfileAvatarDisplayUrl(profile?.avatar_url ?? null);
+    if (sequence !== loadSequence.current) return;
     setWorkspace(selectedWorkspace);
     setAnalytics((analyticsResult.data ?? []) as AnalyticsDay[]);
     setCustomers(customersResult.data ?? []);
@@ -278,14 +282,17 @@ export default function DashboardScreen() {
       } catch (caught) {
         if (active) {
           setError(caught instanceof Error ? caught.message : "We couldn't load your workspace.");
-          if (/sign in|authentication/i.test(caught instanceof Error ? caught.message : "")) router.replace("/auth/sign-in");
+          if (/sign in|authentication|session has expired/i.test(caught instanceof Error ? caught.message : "")) router.replace("/auth/sign-in");
         }
       } finally {
         if (active) setLoading(false);
       }
     }
     void load();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      loadSequence.current += 1;
+    };
   }, [days, loadWorkspace, router]));
 
   const revenue = analytics.reduce((sum, row) => sum + Number(row.revenue || 0), 0);
